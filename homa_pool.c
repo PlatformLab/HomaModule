@@ -49,7 +49,7 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	u64 min_size;
 
 	if (((uintptr_t)region) & ~PAGE_MASK) {
-		pool->hsk->error_msg = "buffer pool is not page aligned";
+		homa_sock_set_msg(pool->hsk, "buffer pool is not page aligned");
 		return -EINVAL;
 	}
 
@@ -60,7 +60,7 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	min_size = nr_cpu_ids;
 	min_size = min_size * HOMA_BPAGE_SIZE + 2 * HOMA_MAX_MESSAGE_LENGTH;
 	if (region_size < min_size) {
-		pool->hsk->error_msg = "buffer pool is not large enough";
+		homa_sock_set_msg(pool->hsk, "buffer pool is not large enough");
 		return -EINVAL;
 	}
 
@@ -69,7 +69,7 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	 * homa_recvmsg_args.
 	 */
 	if (region_size > 0x100000000ULL) {
-		pool->hsk->error_msg = "buffer pool cannot be larger than 4 GB";
+		homa_sock_set_msg(pool->hsk, "buffer pool cannot be larger than 4 GB");
 		return -EINVAL;
 	}
 

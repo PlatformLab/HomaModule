@@ -574,16 +574,16 @@ TEST_F(homa_plumbing, homa_ioc_info__error_msg)
 	EXPECT_STREQ("no error", hinfo.error_msg);
 
 	/* Second call: there is a message. */
-	self->hsk.error_msg = "Sample error message";
+	homa_sock_set_msg(&self->hsk, "Sample error message");
 	EXPECT_EQ(0, -homa_ioc_info(self->hsk.sock.sk_socket,
 				    (unsigned long) &hinfo));
 	EXPECT_STREQ("Sample error message", hinfo.error_msg);
 
 	/* Third call: the message is too long. */
-	self->hsk.error_msg = "This message is very long; "
-			"a lot longer than you might think; "
-			"so long that it exceeds the available space "
-			"for storing message in struct homa_info";
+	homa_sock_set_msg(&self->hsk, "This message is very long; a lot longer "
+				      "than you might think; so long that it "
+				      "exceeds the available space for storing "
+				      "messages in struct homa_info");
 	EXPECT_EQ(0, -homa_ioc_info(self->hsk.sock.sk_socket,
 				    (unsigned long) &hinfo));
 	EXPECT_EQ(HOMA_ERROR_MSG_SIZE - 1, strlen(hinfo.error_msg));
@@ -665,7 +665,7 @@ TEST_F(homa_plumbing, homa_ioctl__HOMAIOCINFO)
 	struct homa_info hinfo;
 
 	hinfo.rpc_info = (__u64)(uintptr_t)NULL;
-	self->hsk.error_msg = "Sample error message";
+	homa_sock_set_msg(&self->hsk, "Sample error message");
 	EXPECT_EQ(0, -homa_ioctl(self->hsk.sock.sk_socket, HOMAIOCINFO,
 		  (unsigned long) &hinfo));
 	EXPECT_STREQ("Sample error message", hinfo.error_msg);

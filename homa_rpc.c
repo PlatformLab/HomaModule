@@ -35,7 +35,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 
 	crpc = kzalloc(sizeof(*crpc), GFP_KERNEL_ACCOUNT);
 	if (unlikely(!crpc)) {
-		hsk->error_msg = "couldn't allocate memory for client RPC";
+		homa_sock_set_msg(hsk, "couldn't allocate memory for client RPC");
 		return ERR_PTR(-ENOMEM);
 	}
 
@@ -76,7 +76,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 	if (hsk->shutdown) {
 		homa_sock_unlock(hsk);
 		homa_rpc_unlock(crpc);
-		hsk->error_msg = "socket has been shut down";
+		homa_sock_set_msg(hsk, "socket has been shut down");
 		err = -ESHUTDOWN;
 		goto error;
 	}
