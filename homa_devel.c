@@ -667,7 +667,7 @@ void homa_check_list(struct list_head *list, int max_length)
 void homa_rpc_log(struct homa_rpc *rpc)
 {
 	char *type = homa_is_client(rpc->id) ? "Client" : "Server";
-	char *peer = homa_print_ipv6_addr(&rpc->route->peer->addr);
+	char *peer = homa_print_ipv6_addr(&READ_ONCE(rpc->route)->peer->addr);
 
 	if (rpc->state == RPC_INCOMING)
 		pr_notice("%s RPC INCOMING, id %llu, peer %s:%d, %d/%d bytes received, incoming %d\n",
@@ -743,7 +743,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 		int active_ix;
 
 		tt_record4("Incoming RPC id %d, peer 0x%x, %d/%d bytes received",
-			   rpc->id, tt_addr(rpc->route->peer->addr),
+			   rpc->id, tt_addr(READ_ONCE(rpc->route)->peer->addr),
 			   received, rpc->msgin.length);
 #ifndef __STRIP__
 		tt_record3("RPC id %d has incoming %d, granted %d", rpc->id,
@@ -775,7 +775,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 		}
 	} else if (rpc->state == RPC_OUTGOING) {
 		tt_record4("Outgoing RPC id %d, peer 0x%x, %d/%d bytes sent",
-			   rpc->id, tt_addr(rpc->route->peer->addr),
+			   rpc->id, tt_addr(READ_ONCE(rpc->route)->peer->addr),
 			   rpc->msgout.next_xmit_offset,
 			   rpc->msgout.length);
 #ifndef __STRIP__

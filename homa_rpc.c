@@ -388,7 +388,8 @@ void homa_abort_rpcs(struct homa *homa, const struct in6_addr *addr,
 			continue;
 		rcu_read_lock();
 		list_for_each_entry_rcu(rpc, &hsk->active_rpcs, active_links) {
-			if (!ipv6_addr_equal(&rpc->route->peer->addr, addr))
+			if (!ipv6_addr_equal(&READ_ONCE(rpc->route)->peer->addr,
+					     addr))
 				continue;
 			if (port && rpc->dport != port)
 				continue;

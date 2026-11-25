@@ -389,6 +389,8 @@ struct homa_rpc {
 	 * @route: Holds a dst_entry that can be used to route to the peer;
 	 * also provides indirect access to a homa_peer for the peer. This
 	 * value can change due to route invalidations, if RPC lock not held.
+	 * Code that reads this field without holding the RPC lock must use
+	 * READ_ONCE, and must be in an RCU read-side critical section.
 	 */
 	struct homa_route *route;
 
