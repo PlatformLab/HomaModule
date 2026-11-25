@@ -184,8 +184,9 @@ int homa_sock_init(struct homa_sock *hsk)
 	struct homa_sock *other;
 	struct homa_net *hnet;
 	struct homa *homa;
-	int starting_port;
+	int abort_count;
 	int result = 0;
+	u16 port;
 	int i;
 
 	hnet = (struct homa_net *)net_generic(sock_net(&hsk->sock),
@@ -251,16 +252,22 @@ int homa_sock_init(struct homa_sock *hsk)
 	 * no other socket chooses the same port.
 	 */
 	spin_lock_bh(&socktab->write_lock);
-	starting_port = hnet->prev_default_port;
+#ifdef __UNIT_TEST__
+	abort_count = 2;
+#else
+	abort_count = HOMA_NUM_DEFAULT_PORTS;
+#endif
+	port = hnet->prev_default_port;
 	while (1) {
-		hnet->prev_default_port++;
-		if (hnet->prev_default_port < HOMA_MIN_DEFAULT_PORT)
-			hnet->prev_default_port = HOMA_MIN_DEFAULT_PORT;
-		other = homa_sock_find(hnet, hnet->prev_default_port);
+		port++;
+		if (port < HOMA_MIN_DEFAULT_PORT)
+			port = HOMA_MIN_DEFAULT_PORT;
+		other = homa_sock_find(hnet, port);
 		if (!other)
 			break;
 		sock_put(&other->sock);
-		if (hnet->prev_default_port == starting_port) {
+		abort_count--;
+		if (abort_count <= 0) {
 			spin_unlock_bh(&socktab->write_lock);
 			result = -EADDRNOTAVAIL;
 			goto error;
@@ -269,7 +276,8 @@ int homa_sock_init(struct homa_sock *hsk)
 		cond_resched();
 		spin_lock_bh(&socktab->write_lock);
 	}
-	result = homa_sock_link(hsk, hnet->prev_default_port);
+	result = homa_sock_link(hsk, port);
+	hnet->prev_default_port = port;
 	spin_unlock_bh(&socktab->write_lock);
 	if (result == 0) {
 		hsk->saved_destruct = hsk->sock.sk_destruct;

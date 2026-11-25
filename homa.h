@@ -42,6 +42,7 @@
  * ports; these are allocated automatically by Homa. Port 0 is reserved.
  */
 #define HOMA_MIN_DEFAULT_PORT 0x8000
+#define HOMA_NUM_DEFAULT_PORTS (0x10000 - HOMA_MIN_DEFAULT_PORT)
 
 /**
  * struct homa_sendmsg_args - Provides information needed by Homa's
