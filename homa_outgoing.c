@@ -29,7 +29,7 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 	__must_hold(rpc->bucket->lock)
 {
 	struct dst_entry *dst;
-	u64 max_segs;
+	int gso_bytes, max_segs;
 	int err = 0;
 	int mtu;
 
@@ -63,15 +63,16 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 		homa_sock_set_msg(rpc->hsk, "route has MTU too small for Homa");
 		goto done;
 	}
-	max_segs = min_t(u32, rpc->hsk->homa->max_gso_size,
-			 dst->dev->gso_max_size) -
-		   (sizeof(struct homa_data_hdr) + HOMA_SKB_EXTRA);
-	if (likely(max_segs > 0)) {
-		do_div(max_segs, rpc->msgout.max_seg_data +
-				sizeof(struct homa_seg_hdr));
-		if (max_segs > dst->dev->gso_max_segs)
-			max_segs = dst->dev->gso_max_segs;
-	}
+	/* gso_bytes is signed: it can be negative if GSO sizes are tiny.
+	 * If that happens, max_segs will be 0 or negative.
+	 */
+	gso_bytes = min_t(int, rpc->hsk->homa->max_gso_size,
+			  dst->dev->gso_max_size) -
+		    (int)(sizeof(struct homa_data_hdr) + HOMA_SKB_EXTRA);
+	max_segs = gso_bytes / (rpc->msgout.max_seg_data +
+				(int)sizeof(struct homa_seg_hdr));
+	if (max_segs > dst->dev->gso_max_segs)
+		max_segs = dst->dev->gso_max_segs;
 	if (max_segs < 1)
 		max_segs = 1;
 	rpc->msgout.max_gso_segs = max_segs;

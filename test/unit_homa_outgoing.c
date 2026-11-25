@@ -195,6 +195,13 @@ TEST_F(homa_outgoing, homa_message_out_init__max_gso_segs)
 	EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
 	EXPECT_EQ(1, crpc->msgout.max_gso_segs);
 
+	/* Fifth call: GSO size smaller than header overhead. */
+	mock_devices[0].gso_max_segs = 10;
+	self->homa.max_gso_size = 100000;
+	mock_devices[0].gso_max_size = 20;
+	EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
+	EXPECT_EQ(1, crpc->msgout.max_gso_segs);
+
 	homa_rpc_unlock(crpc);
 }
 
