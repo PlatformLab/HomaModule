@@ -637,9 +637,13 @@ void homa_xmit_data(struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
 	u32 xmit_offset, end;
+	int copied;
 
 	while (rpc->state != RPC_DEAD) {
 		xmit_offset = rpc->msgout.next_xmit_offset;
+
+		/* Pairs with smp_store_release in homa_tx_copy_from_user. */
+		copied = smp_load_acquire(&rpc->msgout.copied_from_user);
 #ifndef __STRIP__ /* See strip.py */
 		if (xmit_offset >= rpc->msgout.granted) {
 			tt_record3("homa_xmit_data stopping at offset %d for id %u: granted is %d",
@@ -666,17 +670,14 @@ void homa_xmit_data(struct homa_rpc *rpc)
 		 * the message or remaining unscheduled data doesn't fill a
 		 * max packet).
 		 */
-		if (xmit_offset + rpc->msgout.max_gso_data >
-		    rpc->msgout.copied_from_user &&
-		    rpc->msgout.copied_from_user < rpc->msgout.length &&
+		if (xmit_offset + rpc->msgout.max_gso_data > copied &&
+		    copied < rpc->msgout.length &&
 		    !(xmit_offset < rpc->msgout.unscheduled &&
-		      rpc->msgout.copied_from_user >=
-		      rpc->msgout.unscheduled))
+		      copied >= rpc->msgout.unscheduled))
 			break;
 #else /* See strip.py */
-		if (xmit_offset + rpc->msgout.max_gso_data >
-		    rpc->msgout.copied_from_user &&
-		    rpc->msgout.copied_from_user < rpc->msgout.length)
+		if (xmit_offset + rpc->msgout.max_gso_data > copied &&
+		    copied < rpc->msgout.length)
 			break;
 #endif /* See strip.py */
 		if (homa_tx_skb_send(rpc, xmit_offset, &end) != 0)

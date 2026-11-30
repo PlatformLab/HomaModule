@@ -93,7 +93,8 @@ struct homa_message_out {
 	 * @copied_from_user: Number of bytes of the message that have
 	 * been copied from user space into @frags. Used for lockless
 	 * communication between one core copying in data and another
-	 * core transmitting the data in skbs.
+	 * core transmitting the data in skbs, so must access with
+	 * smp_load_acquire and smp_store_release.
 	 */
 	int copied_from_user;
 
@@ -687,8 +688,11 @@ static inline bool homa_rpc_needs_attention(struct homa_rpc *rpc)
  */
 static inline bool homa_rpc_msgout_complete(struct homa_rpc *rpc)
 {
-	return rpc->msgout.length >= 0 &&
-	       rpc->msgout.copied_from_user == rpc->msgout.length;
+	int copied;
+
+	/* Pairs with smp_store_release in homa_tx_copy_from_user. */
+	copied = smp_load_acquire(&rpc->msgout.copied_from_user);
+	return rpc->msgout.length >= 0 && copied == rpc->msgout.length;
 }
 
 #endif /* _HOMA_RPC_H */
