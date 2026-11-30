@@ -15,6 +15,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       LINUX_VERSION: 6.17.8
+      # Without vmlinux there is no Module.symvers, so modpost can't
+      # resolve kernel symbols; report those as warnings.
+      KBUILD_MODPOST_WARN: 1
       # The base for checkpatch: a pull request's base, or the branch tip before a push.
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
@@ -38,35 +41,8 @@ jobs:
           make -j$(nproc) modules_prepare
           echo "KDIR=$PWD" >> $GITHUB_ENV
 
-      # Without vmlinux there is no Module.symvers, so modpost can't
-      # resolve kernel symbols; report those as warnings.
-      - name: Build homa.ko
-        run: make KBUILD_MODPOST_WARN=1
-
-      # Build only: running these tools needs a loaded Homa module.
-      - name: Build util
-        run: make -C util -j$(nproc)
-
-      - name: Unit tests (IPv6)
-        run: make -C test -j$(nproc) unit && cd test && ./unit
-
-      - name: Unit tests (IPv4)
-        if: ${{ !cancelled() }}
-        run: cd test && ./unit --ipv4
-
-      # The stripped version (__STRIP__=1), with the same kernel.
-      - name: Build homa.ko (stripped)
-        if: ${{ !cancelled() }}
-        run: make KBUILD_MODPOST_WARN=1 __STRIP__=1
-
-      # Clean first: both versions of the unit tests use the same object files.
-      - name: Unit tests, stripped (IPv6)
-        if: ${{ !cancelled() }}
-        run: make -C test clean && make -C test -j$(nproc) __STRIP__=1 unit && cd test && ./unit
-
-      - name: Unit tests, stripped (IPv4)
-        if: ${{ !cancelled() }}
-        run: cd test && ./unit --ipv4
+      - name: Build and test
+        uses: ./.github/actions/build-and-test
 
       # checkpatch the change of a pull request or push (see the script):
       # the module sources as they are, then the files that go upstream.
