@@ -228,8 +228,11 @@ struct sk_buff *__homa_skb_alloc(int length)
  *            this packet.
  * @end:      Offset within the message of the byte just after the last
  *            one to include in this packet. The skb may actually end either
- *            before or after this offset; this value is modified to hold
- *            the actual end.
+ *            before this offset (if a single packet can't include enough
+ *            data to reach this offset) or after (to round up to a segment
+ *            boundary); the value is modified to hold the actual end. It is
+ *            set even if an error is returned (to the end the packet would
+ *            have had).
  * Return:    A pointer to the sk_buff, or a negative errno for error.
  */
 struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
@@ -244,10 +247,10 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	struct sk_buff *skb;
 	int err;
 
-	if (offset >= rpc->msgout.length)
-		return ERR_PTR(-EINVAL);
 	if (*end > rpc->msgout.length)
 		*end = rpc->msgout.length;
+	if (offset >= rpc->msgout.length)
+		return ERR_PTR(-EINVAL);
 
 	/* Find the location within rpc->msgin.frags of the data for the
 	 * first segment to output (skipping its homa_seg_hdr, since that
@@ -290,6 +293,8 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	bytes_left = num_segs * (rpc->msgout.max_seg_data +
 				 sizeof(struct homa_seg_hdr)) -
 		     sizeof(struct homa_seg_hdr);
+	*end = min_t(u32, offset + num_segs * rpc->msgout.max_seg_data,
+		     rpc->msgout.length);
 
 	skb = __homa_skb_alloc(sizeof(struct homa_data_hdr));
 	if (unlikely(!skb))
@@ -361,6 +366,9 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 			err = -EINVAL;
 			goto error;
 		}
+		*end = min_t(u32,
+			     offset + num_segs * rpc->msgout.max_seg_data,
+			     rpc->msgout.length);
 		while (bytes_left < 0) {
 			skb_frag = &shinfo->frags[shinfo->nr_frags - 1];
 			if (-bytes_left < skb_frag_size(skb_frag)) {
@@ -374,8 +382,6 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 			shinfo->nr_frags--;
 		}
 	}
-	*end = min_t(u32, offset + num_segs * rpc->msgout.max_seg_data,
-		     rpc->msgout.length);
 
 	/* Fill in fields in shinfo. */
 	if (num_segs > 1) {
@@ -408,8 +414,9 @@ error:
 /**
  * homa_tx_skb_send() - Create and send one (GSO) data packet for an RPC. The
  * dimensions of the packet transmitted may change from those specified
- * in the argument depending on factors such as availability of GSO,
- * MTU, etc.
+ * in the arguments depending on factors such as availability of GSO,
+ * MTU, etc. If an error occurs, the packet is treated as lost (the RPC's
+ * state is updated as if it had been transmitted).
  * @rpc:         RPC for which to send the packet. This function releases
  *               and then re-requires rpc's lock, so the RPC could be
  *               dead when this function returns.
@@ -418,9 +425,8 @@ error:
  *               the caller would like included in the packet. Modified
  *               to hold the offset just after the last byte actually
  *               included in the packet.
- * Return:       0 for success, otherwise a negative errno.
  */
-int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
+void homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	__must_hold(rpc->bucket->lock)
 {
 	struct homa_route *route;
@@ -435,8 +441,12 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 #endif /* See strip.py */
 
 	skb = homa_tx_skb_alloc(rpc, offset, end);
-	if (IS_ERR(skb))
-		return PTR_ERR(skb);
+	if (IS_ERR(skb)) {
+		if (*end > rpc->msgout.next_xmit_offset)
+			rpc->msgout.next_xmit_offset = *end;
+		INC_METRIC(data_xmit_errors, 1);
+		return;
+	}
 
 #ifndef __STRIP__ /* See strip.py */
 	if (offset < rpc->msgout.next_xmit_offset) {
@@ -465,7 +475,8 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	err = homa_route_validate(rpc);
 	if (err != 0) {
 		kfree_skb_reason(skb, SKB_DROP_REASON_IP_OUTNOROUTES);
-		return err;
+		INC_METRIC(data_xmit_errors, 1);
+		return;
 	}
 	route = rpc->route;
 
@@ -486,13 +497,12 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	if (err)
 		INC_METRIC(data_xmit_errors, 1);
 #else /* See strip.py */
-	err = homa_route_xmit(skb, rpc->hsk, route, 0);
+	homa_route_xmit(skb, rpc->hsk, route, 0);
 #endif /* See strip.py */
 	homa_route_release(route);
 	homa_rpc_lock(rpc);
 	tt_record4("Finished queueing packet: rpc id %llu, offset %d, len %d, qid %d",
 		   rpc->id, skb_offset, data_bytes, queue);
-	return err;
 }
 
 /**
@@ -680,8 +690,7 @@ void homa_xmit_data(struct homa_rpc *rpc)
 		    copied < rpc->msgout.length)
 			break;
 #endif /* See strip.py */
-		if (homa_tx_skb_send(rpc, xmit_offset, &end) != 0)
-			break;
+		homa_tx_skb_send(rpc, xmit_offset, &end);
 #ifndef __STRIP__ /* See strip.py */
 		if (homa_is_client(rpc->id)) {
 			INC_METRIC(client_request_bytes_done, end - xmit_offset);
@@ -707,24 +716,19 @@ void homa_xmit_data(struct homa_rpc *rpc)
  * @start:    Offset within @rpc->msgout of the first byte to retransmit.
  * @end:      Offset within @rpc->msgout of the byte just after the last one
  *            to retransmit.
- * Return:    0 for success, otherwise a negative errno.
  */
-int homa_resend_data(struct homa_rpc *rpc, int start, int end)
+void homa_resend_data(struct homa_rpc *rpc, int start, int end)
 	__must_hold(rpc->bucket->lock)
 {
 	u32 offset, pkt_end;
-	int err = 0;
 
 	for (offset = start; offset < end; offset = pkt_end) {
 		pkt_end = end;
-		err = homa_tx_skb_send(rpc, offset, &pkt_end);
-		if (err != 0)
-			break;
+		homa_tx_skb_send(rpc, offset, &pkt_end);
 		INC_METRIC(resent_packets, 1);
 		if (rpc->state == RPC_DEAD)
 			break;
 	}
-	return err;
 }
 
 /**

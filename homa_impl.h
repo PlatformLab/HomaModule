@@ -636,7 +636,7 @@ __poll_t homa_poll(struct file *file, struct socket *sock,
 int      homa_recvmsg(struct sock *sk, struct msghdr *msg, size_t len,
 		      int flags, int *addr_len);
 void     homa_request_retrans(struct homa_rpc *rpc);
-int      homa_resend_data(struct homa_rpc *rpc, int start, int end);
+void     homa_resend_data(struct homa_rpc *rpc, int start, int end);
 void     homa_resend_pkt(struct sk_buff *skb, struct homa_rpc *rpc,
 			 struct homa_sock *hsk);
 void     homa_rpc_handoff(struct homa_rpc *rpc);
@@ -656,7 +656,7 @@ int      homa_timer_main(void *transport);
 int      homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 				bool xmit);
 struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end);
-int      homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end);
+void     homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end);
 void     homa_unhash(struct sock *sk);
 void     homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc);
 void     homa_unload(void);
