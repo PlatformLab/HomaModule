@@ -306,9 +306,11 @@ struct homa_data_hdr {
 
 /**
  * homa_data_len() - Returns the total number of bytes in a DATA packet
- * after the homa_data_hdr. Note: if the packet is a GSO packet, the result
- * may include metadata as well as packet data.
- * @skb:   Incoming data packet
+ * after the homa_data_hdr. If the packet is an outgoing GSO packet, this
+ * will include metadata that is interleaved with the data. For incoming
+ * packets and non-GSO outgoing packets, this will be the number of bytes
+ * of message data.
+ * @skb:   Homa DATA packet.
  * Return: see above
  */
 static inline u32 homa_data_len(struct sk_buff *skb)
