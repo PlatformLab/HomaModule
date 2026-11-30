@@ -769,7 +769,6 @@ static inline u64 homa_ns_to_cycles(u64 ns)
 #endif /* __UNIT_TEST__ */
 }
 
-#ifndef __STRIP__ /* See strip.py */
 /**
  * homa_usecs_to_cycles() - Convert from units of microseconds to units of
  * homa_clock().
@@ -788,7 +787,6 @@ static inline u64 homa_usecs_to_cycles(u64 usecs)
 	return tmp;
 #endif /* __UNIT_TEST__ */
 }
-#endif /* See strip.py */
 
 #ifndef __STRIP__ /* See strip.py */
 /**
