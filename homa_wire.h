@@ -319,6 +319,21 @@ static inline u32 homa_data_len(struct sk_buff *skb)
 			sizeof(struct homa_data_hdr);
 }
 
+/**
+ * homa_msg_bytes() - Returns the number of bytes of message data in an
+ * outgoing DATA packet, summed across all of its GSO segments but
+ * excluding any interleaved metadata.
+ * @skb:   Outgoing DATA packet (see diagram of packet layout above).
+ * Return: see above
+ */
+static inline int homa_msg_bytes(struct sk_buff *skb)
+{
+	int segs = max_t(int, skb_shinfo(skb)->gso_segs, 1);
+
+	return (int)homa_data_len(skb) -
+	       (segs - 1) * (int)sizeof(struct homa_seg_hdr);
+}
+
 #ifndef __STRIP__ /* See strip.py */
 /**
  * struct homa_grant_hdr - Wire format for GRANT packets, which are sent by

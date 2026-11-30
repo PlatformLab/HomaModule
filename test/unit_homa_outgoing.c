@@ -838,30 +838,6 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__gso_force_software)
 	kfree_skb(skb);
 }
 #endif /* See strip.py */
-TEST_F(homa_outgoing, homa_tx_skb_alloc__homa_info_fields)
-{
-	struct homa_skb_info *homa_info;
-	struct homa_rpc *crpc;
-	struct sk_buff *skb;
-	u32 end;
-
-	mock_no_high_order_pages = true;
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			       self->server_ip, self->server_port,
-			       self->client_id, 5000, 100);
-	ASSERT_NE(NULL, crpc);
-	crpc->msgout.max_gso_segs = 3;
-
-	end = 5000;
-	skb = homa_tx_skb_alloc(crpc, 1500, &end);
-	if (IS_ERR(skb))
-		EXPECT_EQ(0, -PTR_ERR(skb));
-	EXPECT_EQ(5000, end);
-	homa_info = homa_get_skb_info(skb);
-	EXPECT_EQ(3600, homa_info->data_bytes);
-	EXPECT_EQ(0, homa_info->dont_defer);
-	kfree_skb(skb);
-}
 
 TEST_F(homa_outgoing, homa_tx_skb_send__basics)
 {
@@ -1487,7 +1463,6 @@ TEST_F(homa_outgoing, homa_resend_data__error)
 TEST_F(homa_outgoing, homa_rpc_tx_end)
 {
 	struct homa_qdisc_dev *qdev;
-	struct homa_skb_info *info;
 	struct homa_data_hdr h;
 	struct homa_rpc *srpc;
 	struct sk_buff *skb;
@@ -1517,11 +1492,7 @@ TEST_F(homa_outgoing, homa_rpc_tx_end)
 	h.msg_length = htonl(srpc->msgout.length);
 	h.seg.offset = htonl(offset);
 	skb = mock_skb_alloc(self->server_ip, self->client_ip, &h.common,
-			     length + sizeof(struct homa_skb_info), 0);
-	info = homa_get_skb_info(skb);
-	info->data_bytes = length;
-	info->dont_defer = 0;
-	qdisc_skb_cb(skb)->pkt_len = length + 100;
+			     length, 0);
 
 	homa_qdisc_defer_homa(qdev, skb);
 	EXPECT_EQ(3000, homa_rpc_tx_end(srpc));

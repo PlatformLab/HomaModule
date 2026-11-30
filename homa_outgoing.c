@@ -198,11 +198,10 @@ done:
  *                have available in the linear part of the sk_buff for
  *                the Homa header and additional data beyond that. This
  *                function will allocate additional space for IP and
- *                Ethernet headers, as well as for the homa_skb_info.
+ *                Ethernet headers.
  * Return:        New sk_buff, or NULL if there was insufficient memory.
  *                The sk_buff will be configured so that the next
- *                skb_put will be for the transport (Homa) header. The
- *                homa_skb_info is not initialized.
+ *                skb_put will be for the transport (Homa) header.
  */
 struct sk_buff *__homa_skb_alloc(int length)
 {
@@ -210,8 +209,7 @@ struct sk_buff *__homa_skb_alloc(int length)
 
 	IF_NO_STRIP(u64 start = homa_clock());
 
-	skb = alloc_skb(HOMA_SKB_EXTRA + sizeof(struct homa_skb_info) + length,
-			GFP_ATOMIC);
+	skb = alloc_skb(HOMA_SKB_EXTRA + length, GFP_ATOMIC);
 	if (likely(skb)) {
 		skb_reserve(skb, HOMA_SKB_EXTRA);
 		skb_reset_transport_header(skb);
@@ -239,7 +237,6 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 {
 	int msg_frags_left, bytes_left, bytes_to_skip, rem;
 	struct homa_sock *hsk = rpc->hsk;
-	struct homa_skb_info *homa_info;
 	skb_frag_t *msg_frag, *skb_frag;
 	struct skb_shared_info *shinfo;
 	u64 seg_index, num_segs;
@@ -401,12 +398,6 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 					   SKB_GSO_TCP_FIXEDID;
 #endif /* See strip.py */
 	}
-
-	/* Initialize homa_skb_info for the packet. */
-	homa_info = homa_get_skb_info(skb);
-	memset(homa_info, 0, sizeof(*homa_info));
-	homa_info->data_bytes = *end - offset;
-	homa_info->dont_defer = false;
 	return skb;
 
 error:
@@ -460,7 +451,7 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 #ifndef __UPSTREAM__ /* See strip.py */
 	h = (struct homa_data_hdr *)skb_transport_header(skb);
 	skb_offset = ntohl(h->seg.offset);
-	data_bytes = homa_get_skb_info(skb)->data_bytes;
+	data_bytes = homa_msg_bytes(skb);
 	queue = skb->queue_mapping;
 #endif /* See strip.py */
 

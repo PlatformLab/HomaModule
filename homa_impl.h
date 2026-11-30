@@ -511,37 +511,6 @@ struct homa_net {
 };
 
 /**
- * struct homa_skb_info - Additional information needed by Homa for each
- * outbound DATA packet. Space is allocated for this at the very end of the
- * linear part of the skb.
- */
-struct homa_skb_info {
-	/**
-	 * @data_bytes: total bytes of message data across all of the
-	 * segments in this packet.
-	 */
-	int data_bytes;
-
-	/**
-	 * @dont_defer: True means that homa_qdisc_enqueue should pass this
-	 * packet along without considering NIC congestion. This flag is set
-	 * by the pacer when it retransmits packets after deferral.
-	 */
-	bool dont_defer;
-};
-
-/**
- * homa_get_skb_info() - Return the address of Homa's private information
- * for an sk_buff.
- * @skb:     Socket buffer whose info is needed.
- * Return: address of Homa's private information for @skb.
- */
-static inline struct homa_skb_info *homa_get_skb_info(struct sk_buff *skb)
-{
-	return (struct homa_skb_info *)(skb_end_pointer(skb)) - 1;
-}
-
-/**
  * homa_set_doff() - Fills in the doff TCP header field for a packet.
  * @skb:   Packet whose doff field is to be set.
  * @size:  Size of the "header" in bytes (must be a multiple of 4). This is

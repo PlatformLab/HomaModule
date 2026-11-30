@@ -2716,7 +2716,6 @@ struct sk_buff *mock_skb_alloc(struct in6_addr *saddr, struct in6_addr *daddr,
 			       struct homa_common_hdr *h, int extra_bytes,
 			       int first_value)
 {
-	struct homa_skb_info *info;
 	struct sk_buff *skb;
 	unsigned char *p;
 	int header_size;
@@ -2767,8 +2766,7 @@ struct sk_buff *mock_skb_alloc(struct in6_addr *saddr, struct in6_addr *daddr,
 		header_size = 0;
 	}
 	skb = mock_raw_skb(saddr, daddr, IPPROTO_HOMA,
-			   header_size + extra_bytes +
-			   sizeof(struct homa_skb_info));
+			   header_size + extra_bytes);
 	p = skb_transport_header(skb);
 	if (header_size != 0) {
 		p = skb_put(skb, header_size);
@@ -2777,11 +2775,6 @@ struct sk_buff *mock_skb_alloc(struct in6_addr *saddr, struct in6_addr *daddr,
 	if (h && extra_bytes != 0) {
 		p = skb_put(skb, extra_bytes);
 		unit_fill_data(p, extra_bytes, first_value);
-	}
-	if (h && h->type == DATA) {
-		info = homa_get_skb_info(skb);
-		info->data_bytes = extra_bytes;
-		info->dont_defer = 0;
 	}
 	qdisc_skb_cb(skb)->pkt_len = extra_bytes + 100;
 	return skb;
