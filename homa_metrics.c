@@ -341,9 +341,9 @@ char *homa_metrics_print(void)
 		M("peer_dst_refreshes", m->peer_dst_refreshes,
 		  "Obsolete dsts had to be regenerated\n");
 		M("control_xmit_errors", m->control_xmit_errors,
-		  "Control packets not sent: too large for route MTU\n");
+		  "Errors sending control packets\n");
 		M("data_xmit_errors", m->data_xmit_errors,
-		  "Data packets not sent: too large for route MTU\n");
+		  "Errors sending data packets\n");
 		M("unknown_rpcs", m->unknown_rpcs,
 		  "Non-grant packets discarded because RPC unknown\n");
 		M("server_cant_create_rpcs", m->server_cant_create_rpcs,

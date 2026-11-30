@@ -136,6 +136,7 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 	struct homa_common_hdr *common;
 	char header[HOMA_MAX_HEADER];
 	struct in6_addr saddr;
+	int hdr_offset;
 	int used = 0;
 
 	if (!skb) {
@@ -144,7 +145,9 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 		return buffer;
 	}
 
-	skb_copy_bits(skb, 0, &header, min(sizeof(header), skb->len));
+	hdr_offset = (u8 *)homa_header(skb) - skb->data;
+	skb_copy_bits(skb, hdr_offset, &header,
+		      min_t(int, sizeof(header), skb->len - hdr_offset));
 	common = (struct homa_common_hdr *)header;
 	saddr = skb_canonical_ipv6_saddr(skb);
 	used = homa_snprintf(buffer, buf_len, used,
@@ -190,7 +193,7 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 					     ", RETRANSMIT");
 		if (skb_shinfo(skb)->gso_segs <= 1)
 			break;
-		pos = skb_transport_offset(skb) + sizeof(*h) + seg_length;
+		pos = hdr_offset + sizeof(*h) + seg_length;
 		used = homa_snprintf(buffer, buf_len, used, ", extra segs");
 		for (i = skb_shinfo(skb)->gso_segs - 1; i > 0; i--) {
 			struct homa_data_hdr seg;
@@ -305,9 +308,12 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 {
 	struct homa_common_hdr *common;
 	char header[HOMA_MAX_HEADER];
+	int hdr_offset;
 
 	common = (struct homa_common_hdr *)header;
-	skb_copy_bits(skb, 0, header, min(HOMA_MAX_HEADER, skb->len));
+	hdr_offset = (u8 *)homa_header(skb) - skb->data;
+	skb_copy_bits(skb, hdr_offset, header,
+		      min_t(int, HOMA_MAX_HEADER, skb->len - hdr_offset));
 	switch (common->type) {
 	case DATA: {
 		struct homa_data_hdr *h = (struct homa_data_hdr *)header;
@@ -324,7 +330,7 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 		}
 		offset = ntohl(h->offset);
 
-		pos = skb_transport_offset(skb) + sizeof(*h) + seg_length;
+		pos = hdr_offset + sizeof(*h) + seg_length;
 		used = homa_snprintf(buffer, buf_len, 0, "DATA%s %d@%d",
 				     h->retransmit ? " retrans" : "",
 				     seg_length, offset);
@@ -788,7 +794,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 			} else {
 				struct homa_data_hdr *h;
 
-				h = (struct homa_data_hdr *) skb->data;
+				h = (struct homa_data_hdr *)homa_header(skb);
 				tt_record3("RPC id %d has %d bpages allocated, first uncopied offset %d",
 					rpc->id, rpc->msgin.num_bpages,
 					ntohl(h->offset));

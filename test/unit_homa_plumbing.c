@@ -18,6 +18,7 @@ FIXTURE(homa_plumbing) {
 	u64 server_id;
 	struct homa homa;
 	struct homa_net *hnet;
+	struct sock *tunnel_sk;
 	struct homa_sock hsk;
 	union sockaddr_in_union client_addr;
 	union sockaddr_in_union server_addr;
@@ -48,6 +49,7 @@ FIXTURE_SETUP(homa_plumbing)
 	if (self->homa.wmem_max == 0)
 		printf("homa_plumbing fixture found wmem_max 0\n");
 	self->hnet = mock_hnet(0, &self->homa);
+	self->tunnel_sk = self->hnet->udp4->sk;
 	mock_sock_init(&self->hsk, self->hnet, 0);
 	self->client_addr.in6.sin6_family = self->hsk.inet.sk.sk_family;
 	self->server_addr.in6.sin6_family = self->hsk.inet.sk.sk_family;
@@ -200,6 +202,20 @@ TEST_F(homa_plumbing, homa_load__destroy_after_unregister)
 	if (destroy)
 		EXPECT_NOSUBSTR("homa_destroy",
 				destroy + strlen("homa_destroy"));
+}
+TEST_F(homa_plumbing, homa_load__udp_init_fails)
+{
+	homa_destroy(&self->homa);
+
+	/* Namespace initialization fails when creating the IPv6 tunnel
+	 * socket; the IPv4 socket must be released.
+	 */
+	mock_pernet_init = 1;
+	mock_udp_create_errors = 2;
+	mock_log_udp = 1;
+	unit_log_clear();
+	EXPECT_EQ(EADDRINUSE, -homa_load());
+	EXPECT_SUBSTR("udp_tunnel_sock_release ipv4", unit_log_get());
 }
 
 TEST_F(homa_plumbing, homa_net_exit__free_route)
@@ -1473,8 +1489,27 @@ TEST_F(homa_plumbing, homa_softirq__basics)
 
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			     &self->data.common, 1400, 1400);
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
+}
+TEST_F(homa_plumbing, homa_softirq__packets_from_gro)
+{
+	struct sk_buff *skb, *skb2;
+
+	/* GRO leaves the IP header at the front of the packets in the
+	 * frag_list.
+	 */
+	self->data.msg_length = htonl(2800);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			     &self->data.common, 1400, 0);
+	self->data.offset = htonl(1400);
+	skb2 = unit_gro_skb(self->client_ip, self->server_ip,
+			    &self->data.common, 1400);
+	skb_shinfo(skb)->frag_list = skb2;
+	skb2->next = NULL;
+	unit_log_clear();
+	homa_softirq(self->tunnel_sk, skb);
+	EXPECT_SUBSTR("homa_softirq id 1235, offsets 0 1400", unit_log_get());
 }
 TEST_F(homa_plumbing, homa_softirq__cant_pull_header)
 {
@@ -1483,7 +1518,7 @@ TEST_F(homa_plumbing, homa_softirq__cant_pull_header)
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			     &self->data.common, 1400, 1400);
 	skb->data_len = skb->len - 20;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_STREQ("pskb discard", unit_log_get());
 }
 TEST_F(homa_plumbing, homa_softirq__packet_too_short)
@@ -1494,7 +1529,7 @@ TEST_F(homa_plumbing, homa_softirq__packet_too_short)
 	h.common.type = ACK;
 	skb = mock_skb_alloc(self->client_ip, self->server_ip, &h.common, 0, 0);
 	skb->len -= 1;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 #ifndef __STRIP__ /* See strip.py */
 	EXPECT_EQ(1, homa_metrics_per_cpu()->short_packets);
@@ -1507,7 +1542,7 @@ TEST_F(homa_plumbing, homa_softirq__bogus_packet_type)
 	self->data.common.type = MAX_OP + 1;
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			     &self->data.common, 1400, 1400);
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 #ifndef __STRIP__ /* See strip.py */
 	EXPECT_EQ(1, homa_metrics_per_cpu()->short_packets);
@@ -1539,7 +1574,7 @@ TEST_F(homa_plumbing, homa_softirq__process_short_messages_first)
 	skb2->next = skb3;
 	skb3->next = skb4;
 	skb4->next = NULL;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	unit_log_clear();
 	unit_log_active_ids(&self->hsk);
 	EXPECT_STREQ("301 2001 201 5001", unit_log_get());
@@ -1564,7 +1599,7 @@ TEST_F(homa_plumbing, homa_softirq__process_control_first)
 	skb_shinfo(skb)->frag_list = skb2;
 	skb2->next = NULL;
 	unit_log_clear();
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_SUBSTR("homa_softirq shortcut type 0x13", unit_log_get());
 }
 TEST_F(homa_plumbing, homa_softirq__nothing_to_reorder)
@@ -1586,7 +1621,7 @@ TEST_F(homa_plumbing, homa_softirq__nothing_to_reorder)
 	skb_shinfo(skb)->frag_list = skb2;
 	skb2->next = skb3;
 	skb3->next = NULL;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	unit_log_clear();
 	unit_log_active_ids(&self->hsk);
 	EXPECT_STREQ("2001 3001 5001", unit_log_get());
@@ -1649,7 +1684,7 @@ TEST_F(homa_plumbing, homa_softirq__per_rpc_batching)
 	skb_shinfo(skb)->frag_list = skb->next;
 	skb->next = NULL;
 	unit_log_clear();
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_STREQ("homa_softirq id 2001, offsets 0; "
 			"sk->sk_data_ready invoked; "
 			"homa_softirq id 2003, offsets 0 1400 4200 2800 7000; "

@@ -3,6 +3,7 @@
 #include "homa_impl.h"
 #include "homa_peer.h"
 #include "homa_sock.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -115,6 +116,26 @@ TEST_F(homa_utils, homa_destroy)
 	homa_destroy(&homa2);
 }
 
+TEST_F(homa_utils, homa_net_init__basics)
+{
+	struct homa_net fresh;
+
+	ASSERT_EQ(0, homa_net_init(&fresh, &self->homa, &mock_nets[1]));
+	EXPECT_EQ(&self->homa, fresh.homa);
+	EXPECT_EQ(HOMA_MIN_DEFAULT_PORT - 1, fresh.prev_default_port);
+	EXPECT_NE(NULL, fresh.udp4);
+	EXPECT_NE(NULL, fresh.udp6);
+	homa_udp_destroy(&fresh);
+}
+TEST_F(homa_utils, homa_net_init__udp_init_fails)
+{
+	struct homa_net fresh;
+
+	mock_udp_create_errors = 1;
+	EXPECT_EQ(-EADDRINUSE, homa_net_init(&fresh, &self->homa,
+					     &mock_nets[1]));
+}
+
 TEST_F(homa_utils, homa_net_destroy__delete_sockets)
 {
 	struct homa_sock hsk1, hsk2, hsk3;
@@ -129,10 +150,18 @@ TEST_F(homa_utils, homa_net_destroy__delete_sockets)
 	EXPECT_EQ(1, hsk1.shutdown);
 	EXPECT_EQ(1, hsk2.shutdown);
 	EXPECT_EQ(0, hsk3.shutdown);
-	EXPECT_EQ(NULL, rcu_access_pointer(hnet->udp4));
-	EXPECT_EQ(NULL, rcu_access_pointer(hnet->udp6));
 
 	unit_sock_destroy(&hsk3);
+}
+TEST_F(homa_utils, homa_net_destroy__release_udp_sockets)
+{
+	struct homa_net *hnet = mock_hnet(1, &self->homa);
+
+	mock_log_udp = 1;
+	unit_log_clear();
+	homa_net_destroy(hnet);
+	EXPECT_SUBSTR("udp_tunnel_sock_release ipv4; "
+		      "udp_tunnel_sock_release ipv6", unit_log_get());
 }
 TEST_F(homa_utils, homa_net_destroy__delete_peers)
 {

@@ -3,6 +3,7 @@
 #include "homa_impl.h"
 #include "homa_offload.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -33,7 +34,6 @@ FIXTURE_SETUP(homa_offload)
 	self->homa.unsched_bytes = 10000;
 	mock_sock_init(&self->hsk, self->hnet, 99);
 	memset(&self->sk, 0, sizeof(self->sk));
-	RCU_INIT_POINTER(self->sk.sk_user_data, self->hnet);
 	self->src_ip = unit_get_in_addr("196.168.0.1");
 	self->dst_ip = unit_get_in_addr("1.2.3.4");
 	memset(&self->header, 0, sizeof(self->header));
@@ -81,22 +81,58 @@ FIXTURE_TEARDOWN(homa_offload)
 {
 	struct sk_buff *skb, *tmp;
 
-	homa_offload_end();
 	list_for_each_entry_safe(skb, tmp, &self->napi.gro.hash[2].list, list)
 		kfree_skb(skb);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
 
-TEST_F(homa_offload, homa_offload_end__clear_held_skb)
+TEST_F(homa_offload, homa_gro_receive__flush_already_set)
 {
-	per_cpu(homa_offload_core, 1).held_skb = self->skb;
-	cur_offload_core->held_skb = self->skb2;
-	EXPECT_EQ(0, homa_offload_end());
-	EXPECT_EQ(NULL, per_cpu(homa_offload_core, 1).held_skb);
+	struct sk_buff *skb;
+
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
+	NAPI_GRO_CB(skb)->flush = 1;
+	cur_offload_core->held_skb = NULL;
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->empty_list, skb));
+	EXPECT_EQ(NULL, cur_offload_core->held_skb);
+	kfree_skb(skb);
+}
+TEST_F(homa_offload, homa_gro_receive__cant_pull_header)
+{
+	struct sk_buff *skb;
+	int count;
+
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
+	skb->data_len = skb->len - 20;
+	cur_offload_core->held_skb = NULL;
+	count = mock_skb_count();
+	EXPECT_EQ(EINPROGRESS, -PTR_ERR(homa_gro_receive(&self->sk,
+						       &self->empty_list,
+						       skb)));
+	EXPECT_EQ(count - 1, mock_skb_count());
+	EXPECT_EQ(SKB_DROP_REASON_HDR_TRUNC, mock_drop_reasons[0]);
 	EXPECT_EQ(NULL, cur_offload_core->held_skb);
 }
+TEST_F(homa_offload, homa_gro_receive__no_udp_checksum)
+{
+	struct sk_buff *skb;
+	int count;
 
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
+	udp_hdr(skb)->check = 0;
+	cur_offload_core->held_skb = NULL;
+	count = mock_skb_count();
+	EXPECT_EQ(EINPROGRESS, -PTR_ERR(homa_gro_receive(&self->sk,
+						       &self->empty_list,
+						       skb)));
+	EXPECT_EQ(count - 1, mock_skb_count());
+	EXPECT_EQ(SKB_DROP_REASON_UDP_CSUM, mock_drop_reasons[0]);
+	EXPECT_EQ(NULL, cur_offload_core->held_skb);
+}
 TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 {
 	struct in6_addr client_ip = unit_get_in_addr("196.168.0.1");
@@ -345,9 +381,10 @@ TEST_F(homa_offload, homa_gro_receive__merge)
 	EXPECT_EQ(1, same_flow);
 	EXPECT_EQ(3, NAPI_GRO_CB(self->skb2)->count);
 
-	EXPECT_EQ(skb, skb_shinfo(self->skb2)->frag_list);
-	EXPECT_EQ(skb2, skb->next);
-	EXPECT_EQ(NULL, skb2->next);
+	unit_log_frag_list(self->skb2, 1);
+	EXPECT_STREQ("DATA from 196.168.0.1:40000, dport 88, id 1002, msg_length 10000, offset 6000, data_length 1400; "
+			"DATA from 196.168.0.1:40000, dport 88, id 1004, msg_length 10000, offset 7000, data_length 1400",
+			unit_log_get());
 }
 TEST_F(homa_offload, homa_gro_receive__max_gro_skbs)
 {
@@ -414,21 +451,21 @@ TEST_F(homa_offload, homa_gro_gen2)
 	per_cpu(homa_offload_core, 2).last_gro = 0;
 
 	// Avoid busy cores.
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(1, self->skb->hash - 32);
 	EXPECT_EQ(1, atomic_read(&per_cpu(homa_offload_core, 1).softirq_backlog));
 
 	// All cores busy; must rotate.
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(6, self->skb->hash - 32);
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(7, self->skb->hash - 32);
 	EXPECT_EQ(2, per_cpu(homa_offload_core, 5).softirq_offset);
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(0, self->skb->hash - 32);
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(1, self->skb->hash - 32);
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(6, self->skb->hash - 32);
 	EXPECT_EQ(1, per_cpu(homa_offload_core, 5).softirq_offset);
 }
@@ -450,7 +487,7 @@ TEST_F(homa_offload, homa_gro_gen3__basics)
 	mock_clock = 5000;
 	self->homa.busy_cycles = 1000;
 
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(7, self->skb->hash - 32);
 	EXPECT_EQ(0, offload3->last_active);
 	EXPECT_EQ(5000, offload7->last_active);
@@ -468,7 +505,7 @@ TEST_F(homa_offload, homa_gro_gen3__stop_on_negative_core_id)
 	mock_clock = 5000;
 	self->homa.busy_cycles = 1000;
 
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(3, self->skb->hash - 32);
 	EXPECT_EQ(5000, per_cpu(homa_offload_core, 3).last_active);
 }
@@ -486,7 +523,7 @@ TEST_F(homa_offload, homa_gro_gen3__all_cores_busy_so_pick_first)
 	mock_clock = 5000;
 	self->homa.busy_cycles = 1000;
 
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(3, self->skb->hash - 32);
 	EXPECT_EQ(5000, per_cpu(homa_offload_core, 3).last_active);
 }
@@ -498,20 +535,14 @@ TEST_F(homa_offload, homa_gro_complete__clear_held_skb)
 			smp_processor_id());
 
 	offload_core->held_skb = self->skb2;
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(NULL, offload_core->held_skb);
 }
-TEST_F(homa_offload, homa_gro_complete__clear_gso_state)
+TEST_F(homa_offload, homa_gro_complete__clear_gso_size)
 {
 	skb_shinfo(self->skb)->gso_size = 1441;
-	skb_shinfo(self->skb)->gso_segs = 3;
-	skb_shinfo(self->skb)->gso_type = SKB_GSO_UDP_TUNNEL_CSUM;
-	self->skb->encapsulation = 1;
-	EXPECT_EQ(0, homa_gro_complete(self->skb));
+	EXPECT_EQ(0, homa_gro_complete(&self->sk, self->skb, 0));
 	EXPECT_EQ(0, skb_shinfo(self->skb)->gso_size);
-	EXPECT_EQ(0, skb_shinfo(self->skb)->gso_segs);
-	EXPECT_EQ(0, skb_shinfo(self->skb)->gso_type);
-	EXPECT_EQ(0, (int)self->skb->encapsulation);
 }
 TEST_F(homa_offload, homa_gro_complete__GRO_IDLE)
 {
@@ -523,15 +554,15 @@ TEST_F(homa_offload, homa_gro_complete__GRO_IDLE)
 	per_cpu(homa_offload_core, 2).last_active = 10;
 
 	mock_set_core(5);
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(1, self->skb->hash - 32);
 
 	per_cpu(homa_offload_core, 6).last_active = 5;
 	mock_set_core(5);
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(6, self->skb->hash - 32);
 
 	mock_set_core(6);
-	homa_gro_complete(self->skb);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(2, self->skb->hash - 32);
 }

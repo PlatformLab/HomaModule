@@ -525,12 +525,12 @@ TEST_F(homa_rpc, homa_rpc_end__delete_deferred_skbs_in_homa_qdisc)
 			       self->client_id, 10000, 10000);
 	ASSERT_NE(NULL, crpc);
 
-	skb = unit_gro_skb(self->client_ip, self->server_ip,
-			   &self->data.common, 1400);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			      &self->data.common, 1400, 0);
 	homa_qdisc_defer_homa(qdev, skb);
 	self->data.offset = htonl(2800);
-	skb = unit_gro_skb(self->client_ip, self->server_ip,
-			   &self->data.common, 1400);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			      &self->data.common, 1400, 2800);
 	homa_qdisc_defer_homa(qdev, skb);
 	EXPECT_STREQ("[id 1234, offsets 0 2800]", unit_log_deferred(qdev));
 
@@ -1276,7 +1276,7 @@ TEST_F(homa_rpc, homa_rpc_find_from_skb__outgoing)
 
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
-	rpc = homa_rpc_find_from_skb(skb, &self->data.common, false);
+	rpc = homa_rpc_find_from_skb(skb, false);
 	ASSERT_NE(NULL, rpc);
 	EXPECT_EQ(crpc, rpc);
 	EXPECT_EQ(self->client_id, rpc->id);
@@ -1297,7 +1297,7 @@ TEST_F(homa_rpc, homa_rpc_find_from_skb__incoming)
 	self->data.common.dport = htons(self->client_port);
 	skb = mock_skb_alloc(self->server_ip, self->client_ip,
 			     &self->data.common, 1400, 0);
-	rpc = homa_rpc_find_from_skb(skb, &self->data.common, true);
+	rpc = homa_rpc_find_from_skb(skb, true);
 	ASSERT_NE(NULL, rpc);
 	EXPECT_EQ(crpc, rpc);
 	EXPECT_EQ(self->client_id, rpc->id);
@@ -1316,7 +1316,7 @@ TEST_F(homa_rpc, homa_rpc_find_from_skb__cant_find_socket)
 	self->data.common.sport = self->client_port + 1;
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
-	rpc = homa_rpc_find_from_skb(skb, &self->data.common, false);
+	rpc = homa_rpc_find_from_skb(skb, false);
 	EXPECT_EQ(NULL, rpc);
 	kfree_skb(skb);
 }
@@ -1334,7 +1334,7 @@ TEST_F(homa_rpc, homa_rpc_find_from_skb__server_ipv6_incoming)
 
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
-	rpc = homa_rpc_find_from_skb(skb, &self->data.common, true);
+	rpc = homa_rpc_find_from_skb(skb, true);
 	ASSERT_NE(NULL, rpc);
 	EXPECT_EQ(srpc, rpc);
 	EXPECT_EQ(self->server_id, rpc->id);
@@ -1359,7 +1359,7 @@ TEST_F(homa_rpc, homa_rpc_find_from_skb__server_ipv6_outgoing)
 	self->data.common.dport = htons(self->client_port);
 	skb = mock_skb_alloc(self->server_ip, self->client_ip,
 			     &self->data.common, 1400, 0);
-	rpc = homa_rpc_find_from_skb(skb, &self->data.common, false);
+	rpc = homa_rpc_find_from_skb(skb, false);
 	ASSERT_NE(NULL, rpc);
 	EXPECT_EQ(srpc, rpc);
 	EXPECT_EQ(self->server_id, rpc->id);
@@ -1381,7 +1381,7 @@ TEST_F(homa_rpc, homa_rpc_find_from_skb__server_ipv4_incoming)
 
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
-	rpc = homa_rpc_find_from_skb(skb, &self->data.common, true);
+	rpc = homa_rpc_find_from_skb(skb, true);
 	ASSERT_NE(NULL, rpc);
 	EXPECT_EQ(srpc, rpc);
 	EXPECT_EQ(self->server_id, rpc->id);
@@ -1406,7 +1406,7 @@ TEST_F(homa_rpc, homa_rpc_find_from_skb__server_ipv4_outgoing)
 	self->data.common.dport = htons(self->client_port);
 	skb = mock_skb_alloc(self->server_ip, self->client_ip,
 			     &self->data.common, 1400, 0);
-	rpc = homa_rpc_find_from_skb(skb, &self->data.common, false);
+	rpc = homa_rpc_find_from_skb(skb, false);
 	ASSERT_NE(NULL, rpc);
 	EXPECT_EQ(srpc, rpc);
 	EXPECT_EQ(self->server_id, rpc->id);

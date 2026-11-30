@@ -7,7 +7,6 @@
 #include "homa_impl.h"
 #include "homa_peer.h"
 #include "homa_pool.h"
-#include "homa_udp_tunnel.h"
 
 #ifndef __STRIP__ /* See strip.py */
 #include "homa_grant.h"
@@ -437,7 +436,6 @@ int __init homa_load(void)
 	int status;
 
 	IF_NO_STRIP(bool init_metrics = false);
-	IF_NO_STRIP(bool init_offload = false);
 	IF_NO_STRIP(bool init_sysctl = false);
 	IF_NO_STRIP(bool init_qdisc = false);
 
@@ -485,7 +483,7 @@ int __init homa_load(void)
 
 #ifndef __UPSTREAM__ /* See strip.py */
 	pr_err("Homa module loading\n");
-	pr_notice("Homa structure sizes: homa_data_hdr %lu, ack %lu, route %lu, peer %lu, ip_hdr %lu flowi %lu ipv6_hdr %lu, flowi6 %lu homa_rpc %lu sk_buff %lu skb_shared_info %lu rcvmsg_control %lu union sockaddr_in_union %lu HOMA_MAX_BPAGES %u NR_CPUS %u nr_cpu_ids %u, MAX_NUMNODES %d\n",
+	pr_notice("Homa structure sizes: homa_data_hdr %lu, ack %lu, route %lu, peer %lu, ip_hdr %lu flowi %lu ipv6_hdr %lu, flowi6 %lu tcp_sock %lu homa_rpc %lu sk_buff %lu skb_shared_info %lu rcvmsg_control %lu union sockaddr_in_union %lu HOMA_MAX_BPAGES %u NR_CPUS %u nr_cpu_ids %u, MAX_NUMNODES %d\n",
 		  sizeof(struct homa_data_hdr),
 		  sizeof(struct homa_ack),
 		  sizeof(struct homa_route),
@@ -494,6 +492,7 @@ int __init homa_load(void)
 		  sizeof(struct flowi),
 		  sizeof(struct ipv6hdr),
 		  sizeof(struct flowi6),
+		  sizeof(struct tcp_sock),
 		  sizeof(struct homa_rpc),
 		  sizeof(struct sk_buff),
 		  sizeof(struct skb_shared_info),
@@ -517,17 +516,10 @@ int __init homa_load(void)
 	init_homa = true;
 
 #ifndef __STRIP__ /* See strip.py */
-	/* GRO can start as soon as the namespace's UDP tunnel sockets
-	 * are created by register_pernet_subsys.
-	 */
-	status = homa_offload_init();
-	if (status != 0) {
-		pr_err("Homa couldn't init offloads\n");
-		goto error;
-	}
-	init_offload = true;
+	homa_offload_init();
 #endif /* See strip.py */
 
+	/* Packets can start arriving as soon as this is invoked. */
 	status = register_pernet_subsys(&homa_net_ops);
 	if (status != 0) {
 		pr_err("Homa got error from register_pernet_subsys: %d\n",
@@ -620,10 +612,6 @@ error:
 		proto_unregister(&homav6_prot);
 	if (init_net_ops)
 		unregister_pernet_subsys(&homa_net_ops);
-#ifndef __STRIP__ /* See strip.py */
-	if (init_offload)
-		homa_offload_end();
-#endif /* See strip.py */
 	/* Must not destroy homa until after namespace cleanup: it will
 	 * access info in homa.
 	 */
@@ -656,13 +644,6 @@ void __exit homa_unload(void)
 	proto_unregister(&homa_prot);
 	proto_unregister(&homav6_prot);
 	unregister_pernet_subsys(&homa_net_ops);
-#ifndef __STRIP__ /* See strip.py */
-	/* GRO can run until the UDP tunnel sockets are released by
-	 * unregister_pernet_subsys.
-	 */
-	if (homa_offload_end() != 0)
-		pr_err("Homa couldn't stop offloads\n");
-#endif /* See strip.py */
 	homa_destroy(homa);
 #ifndef __UPSTREAM__ /* See strip.py */
 	tt_destroy();
@@ -679,17 +660,8 @@ module_exit(homa_unload);
  */
 int homa_net_start(struct net *net)
 {
-	struct homa_net *hnet = homa_net(net);
-	int err;
-
 	pr_notice("Homa attaching to net namespace\n");
-	err = homa_net_init(hnet, &homa_data);
-	if (err)
-		return err;
-	err = homa_udp_init(hnet, net);
-	if (err)
-		homa_net_destroy(hnet);
-	return err;
+	return homa_net_init(homa_net(net), &homa_data, net);
 }
 
 /**
@@ -1552,16 +1524,18 @@ void homa_unhash(struct sock *sk)
 /**
  * homa_softirq() - This function is invoked at SoftIRQ level to handle
  * incoming packets.
- * @skb:   The incoming packet; skb->data refers to the Homa header. It may
- *         have a frag_list of additional packets in the same form.
+ * @sk:    Not used.
+ * @skb:   The incoming packet. It may have a frag_list of additional
+ *         packets.
  * Return: Always 0
  */
-int homa_softirq(struct sk_buff *skb)
+int homa_softirq(struct sock *sk, struct sk_buff *skb)
 {
 	struct sk_buff *packets, *other_pkts, *next;
 	struct sk_buff **prev_link, **other_link;
 	enum skb_drop_reason reason;
 	struct homa_common_hdr *h;
+	u32 length;
 
 	IF_NO_STRIP(struct homa *homa = homa_net(dev_net(skb->dev))->homa);
 	IF_NO_STRIP(u64 start);
@@ -1586,8 +1560,8 @@ int homa_softirq(struct sk_buff *skb)
 	for (skb = packets; skb; skb = next) {
 		next = skb->next;
 
-		/* Make the header available at skb->data, even if the packet
-		 * is fragmented.
+		/* Make the header available through homa_header, even if
+		 * the packet is fragmented.
 		 */
 		if (!homa_make_header_avl(skb)) {
 #ifndef __STRIP__ /* See strip.py */
@@ -1600,18 +1574,19 @@ int homa_softirq(struct sk_buff *skb)
 		}
 
 		/* Reject packets that are too short or have bogus types. */
-		h = (struct homa_common_hdr *)skb->data;
-		if (unlikely(skb->len < sizeof(struct homa_common_hdr) ||
+		h = homa_header(skb);
+		length = skb->len - ((u8 *)h - skb->data);
+		if (unlikely(length < sizeof(struct homa_common_hdr) ||
 			     h->type < DATA || h->type > MAX_OP ||
-			     skb->len < header_lengths[h->type - DATA])) {
+			     length < header_lengths[h->type - DATA])) {
 #ifndef __STRIP__ /* See strip.py */
 			const struct in6_addr saddr =
 					skb_canonical_ipv6_saddr(skb);
 			if (homa->verbose)
-				pr_warn("Homa %s packet from %s too short: %d bytes\n",
+				pr_warn("Homa %s packet from %s too short: %u bytes\n",
 					homa_symbol_for_type(h->type),
 					homa_print_ipv6_addr(&saddr),
-					skb->len);
+					length);
 #endif /* See strip.py */
 			INC_METRIC(short_packets, 1);
 			reason = SKB_DROP_REASON_PKT_TOO_SMALL;
@@ -1673,10 +1648,10 @@ discard:
 		saddr = skb_canonical_ipv6_saddr(skb);
 		other_pkts = NULL;
 		other_link = &other_pkts;
-		h = (struct homa_common_hdr *)skb->data;
+		h = homa_header(skb);
 		for (skb2 = skb->next; skb2; skb2 = next) {
 			next = skb2->next;
-			h2 = (struct homa_common_hdr *)skb2->data;
+			h2 = homa_header(skb2);
 			if (h2->sender_id == h->sender_id) {
 				saddr2 = skb_canonical_ipv6_saddr(skb2);
 				if (ipv6_addr_equal(&saddr, &saddr2)) {
@@ -1695,7 +1670,7 @@ discard:
 			 homa_local_id(h->sender_id));
 		for (skb2 = packets; skb2; skb2 = skb2->next) {
 			struct homa_data_hdr *h3 = (struct homa_data_hdr *)
-					skb2->data;
+					homa_header(skb2);
 			UNIT_LOG("", " %d", ntohl(h3->offset));
 		}
 #endif /* __UNIT_TEST__ */

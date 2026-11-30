@@ -6,7 +6,8 @@ driver for communication between client and server machines.
 ## UDP encapsulation
 
 Every Homa packet is carried in a UDP datagram (IPv4 or IPv6) whose source
-and destination ports are both `HOMA_UDP_PORT` (5001, defined in homa.h).
+and destination ports are both `HOMA_UDP_PORT` (5001, defined in
+homa_udp_tunnel.h).
 The Homa header immediately follows the UDP header. The port numbers in the
 Homa header are Homa ports, which are independent of the UDP ports. The
 common header is 13 bytes long: sender RPC id (8 bytes), source Homa port

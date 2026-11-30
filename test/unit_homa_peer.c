@@ -3,6 +3,7 @@
 #include "homa_impl.h"
 #include "homa_peer.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -324,28 +325,6 @@ TEST_F(homa_peer, homa_route_alloc__set_saddr_from_socket)
 	EXPECT_STREQ("[6::7:8:9]", homa_print_ipv6_addr(&route->key.saddr));
 	homa_route_free(&route->rcu_head);
 }
-
-#ifndef __STRIP__ /* See strip.py */
-TEST_F(homa_peer, homa_route_xmit__priority_mapped_once)
-{
-	struct homa_busy_hdr busy = {.common = {.type = BUSY}};
-	struct homa_route *route;
-	struct sk_buff *skb;
-
-	route = homa_route_get(&self->hsk, ip1111);
-	ASSERT_FALSE(IS_ERR(route));
-
-	/* Mapping the priority twice would yield 3 instead of 6. */
-	self->homa.priority_map[2] = 6;
-	self->homa.priority_map[6] = 3;
-	skb = __homa_skb_alloc(sizeof(busy));
-	memcpy(skb_put(skb, sizeof(busy)), &busy, sizeof(busy));
-	homa_route_xmit(skb, &self->hsk, route, 2);
-	EXPECT_STREQ("6", mock_xmit_prios);
-	homa_route_release(route);
-}
-#endif /* See strip.py */
-
 TEST_F(homa_peer, homa_route_alloc__route_error_ipv4)
 {
 	struct homa_route_key key;

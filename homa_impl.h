@@ -501,10 +501,10 @@ struct homa_net {
 	 * receive all of the IPv4 Homa packets in this namespace (see
 	 * homa_udp_tunnel.c). Shared by all Homa sockets in the namespace.
 	 */
-	struct socket __rcu *udp4;
+	struct socket *udp4;
 
 	/** @udp6: Same as @udp4, except for IPv6. */
-	struct socket __rcu *udp6;
+	struct socket *udp6;
 
 	/**
 	 * @prev_default_port: The most recent port number assigned from
@@ -608,6 +608,23 @@ static inline struct in6_addr skb_canonical_ipv6_saddr(struct sk_buff *skb)
 	return mapped;
 }
 
+/**
+ * homa_make_header_avl() - Invokes pskb_may_pull to make sure that all the
+ * Homa header information for a packet is in the linear part of the skb
+ * where it can be addressed using homa_header.
+ * @skb:     Packet for which header is needed.
+ * Return:   The result of pskb_may_pull (true for success)
+ */
+static inline bool homa_make_header_avl(struct sk_buff *skb)
+{
+	int pull_length;
+
+	pull_length = (u8 *)homa_header(skb) - skb->data + HOMA_MAX_HEADER;
+	if (pull_length > skb->len)
+		pull_length = skb->len;
+	return pskb_may_pull(skb, pull_length);
+}
+
 #ifndef __UPSTREAM__ /* See strip.py */
 #ifdef __UNIT_TEST__
 void unit_log_printf(const char *separator, const char *format, ...)
@@ -647,7 +664,8 @@ void     homa_need_ack_pkt(struct sk_buff *skb, struct homa_sock *hsk,
 			   struct homa_rpc *rpc);
 void     homa_net_destroy(struct homa_net *hnet);
 void     homa_net_exit(struct net *net);
-int      homa_net_init(struct homa_net *hnet, struct homa *homa);
+int      homa_net_init(struct homa_net *hnet, struct homa *homa,
+		       struct net *net);
 int      homa_net_start(struct net *net);
 __poll_t homa_poll(struct file *file, struct socket *sock,
 		   struct poll_table_struct *wait);
@@ -665,7 +683,7 @@ int      homa_setsockopt(struct sock *sk, int level, int optname,
 int      homa_shutdown(struct socket *sock, int how);
 struct sk_buff *__homa_skb_alloc(int length);
 int      homa_socket(struct sock *sk);
-int      homa_softirq(struct sk_buff *skb);
+int      homa_softirq(struct sock *sk, struct sk_buff *skb);
 void     homa_spin(int ns);
 void     homa_timer(struct homa *homa);
 void     homa_timer_check_rpc(struct homa_rpc *rpc);
@@ -926,10 +944,10 @@ static inline int homa_high_priority(struct homa *homa)
  * Locks and Packet Transmission:
  *
  * Homa must not hold locks while transmitting packets (e.g. by calling
- * homa_route_xmit). This is because homa_qdisc could be invoked
+ * homa_udp_xmit). This is because homa_qdisc could be invoked
  * during the transmission process, and it may need to acquire locks under
  * some conditions (such as an RPC lock). Homa_qdisc is invoked with the
- * qdisc lock held, so invoking homa_route_xmit with a lock held can result
+ * qdisc lock held, so invoking homa_udp_xmit with a lock held can result
  * in AB-BA deadlocks.
  */
 

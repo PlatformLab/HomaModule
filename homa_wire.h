@@ -6,9 +6,15 @@
 #define _HOMA_WIRE_H
 
 #include <linux/skbuff.h>
-#include <linux/netdevice.h>
-#include <linux/ipv6.h>
 #include <linux/udp.h>
+#ifdef __UNIT_TEST__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#endif /* __UNIT_TEST__ */
+#include <net/tcp.h>
+#ifdef __UNIT_TEST__
+#pragma GCC diagnostic pop
+#endif /* __UNIT_TEST__ */
 
 /* Defines the possible types of Homa packets.
  *
@@ -46,11 +52,10 @@ enum homa_packet_type {
 /**
  * define HOMA_SKB_EXTRA - How many bytes of additional space to allow at the
  * beginning of each sk_buff, before the Homa header. This includes room for
- * a UDP header, either an IPV4 or IPV6 header, Ethernet header, VLAN
- * header, etc.
+ * either an IPV4 or IPV6 header, Ethernet header, VLAN header, etc. This is
+ * a bit of an overestimate, since it also includes space for a TCP header.
  */
-#define HOMA_SKB_EXTRA (LL_MAX_HEADER + sizeof(struct ipv6hdr) + \
-		       sizeof(struct udphdr))
+#define HOMA_SKB_EXTRA MAX_TCP_HEADER
 
 /**
  * define HOMA_ETH_FRAME_OVERHEAD - Additional overhead bytes for each
@@ -224,15 +229,27 @@ struct homa_data_hdr {
 } __packed;
 
 /**
+ * homa_header() - Return the Homa header of a packet.
+ * @skb:     Packet whose transport header refers to the UDP header.
+ * Return:   The Homa header.
+ */
+static inline struct homa_common_hdr *homa_header(struct sk_buff *skb)
+{
+	return (struct homa_common_hdr *)(skb_transport_header(skb) +
+					  sizeof(struct udphdr));
+}
+
+/**
  * homa_data_len() - Returns the total number of bytes in a DATA packet
  * after the homa_data_hdr. Note: if the packet is a GSO packet, the result
  * may include metadata as well as packet data.
- * @skb:   Incoming data packet; skb->data must refer to the Homa header.
+ * @skb:   Incoming data packet
  * Return: see above
  */
 static inline u32 homa_data_len(struct sk_buff *skb)
 {
-	return skb->len - sizeof(struct homa_data_hdr);
+	return skb->len - ((u8 *)homa_header(skb) - skb->data) -
+	       sizeof(struct homa_data_hdr);
 }
 
 #ifndef __STRIP__ /* See strip.py */

@@ -3,6 +3,7 @@
 #include "homa_impl.h"
 #include "homa_qdisc.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -679,7 +680,7 @@ TEST_F(homa_qdisc, homa_qdisc_enqueue__short_homa_message)
 	EXPECT_STREQ("", unit_log_get());
 	EXPECT_LT(1000000, atomic64_read(&q->qdev->link_idle_time));
 }
-TEST_F(homa_qdisc, is_homa_pkt__udp_with_other_port_is_not_homa)
+TEST_F(homa_qdisc, homa_qdisc_enqueue__udp_packet_not_homa)
 {
 	struct homa_qdisc *q = init_qdisc(self->qdiscs[3]);
 	struct sk_buff *skb, *to_free;

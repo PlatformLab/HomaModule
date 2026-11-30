@@ -83,7 +83,6 @@
 #include "timetrace.h"
 
 #include <linux/ethtool.h>
-#include <net/tcp.h>
 
 /* Used to enable sysctl access to configuration parameters related to
  * homa_qdisc. The @data fields are actually offsets within a struct
@@ -155,7 +154,6 @@ static struct Qdisc_ops homa_qdisc_ops __read_mostly = {
  */
 static inline bool is_homa_pkt(struct sk_buff *skb)
 {
-	struct udphdr _uh, *uh;
 	int eth_prot, protocol;
 
 	eth_prot = ntohs(skb_protocol(skb, true));
@@ -165,14 +163,7 @@ static inline bool is_homa_pkt(struct sk_buff *skb)
 		protocol = ipv6_hdr(skb)->nexthdr;
 	else
 		return false;
-	if (protocol != IPPROTO_UDP)
-		return false;
-
-	/* Only Homa uses HOMA_UDP_PORT as its local port. */
-	uh = skb_header_pointer(skb, skb_transport_offset(skb), sizeof(_uh),
-				&_uh);
-	return uh && uh->source == htons(HOMA_UDP_PORT) &&
-	       uh->dest == htons(HOMA_UDP_PORT);
+	return homa_encap_is_homa(skb, protocol);
 }
 
 /**
@@ -745,7 +736,7 @@ void homa_qdisc_defer_homa(struct homa_qdisc_dev *qdev, struct sk_buff *skb)
 	/* Must hold the RPC lock while queuing the RPC in the qdisc, in
 	 * order to prevent concurrent deletion of the RPC.
 	 */
-	rpc = homa_rpc_find_from_skb(skb, homa_header(skb), false);
+	rpc = homa_rpc_find_from_skb(skb, false);
 	if (!rpc) {
 		/* RPC has ended; discard packet. */
 		kfree_skb_reason(skb, SKB_DROP_REASON_NO_SOCKET);

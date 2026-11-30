@@ -1110,7 +1110,7 @@ TEST_F(homa_incoming, homa_copy_to_user__skb_data_extends_past_message_end)
 
 	unit_log_clear();
 	mock_copy_to_user_dont_copy = -1;
-	h = (struct homa_data_hdr *)skb_peek(&crpc->msgin.packets)->data;
+	h = (struct homa_data_hdr *)homa_header(skb_peek(&crpc->msgin.packets));
 	h->offset = htonl(4000);
 	homa_rpc_lock(crpc);
 	EXPECT_EQ(0, -homa_copy_to_user(crpc));

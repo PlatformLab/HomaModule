@@ -54,9 +54,9 @@ TEST_SRCS :=  unit_homa_incoming.c \
 	      unit_homa_sock.c \
 	      unit_homa_timer.c \
 	      unit_homa_tx_pool.c \
+	      unit_homa_udp_tunnel.c \
 	      unit_homa_utils.c \
-	      unit_timetrace.c \
-	      unit_homa_udp_tunnel.c
+	      unit_timetrace.c
 ifeq ($(__STRIP__),)
 TEST_SRCS +=  unit_homa_grant.c \
 	      unit_homa_metrics.c \

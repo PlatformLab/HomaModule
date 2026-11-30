@@ -294,7 +294,7 @@ struct homa_route {
 
 	/**
 	 * @flow: Contains parameters used to generate @dst; must be
-	 * retained for the UDP tunnel transmit helpers.
+	 * retained and passed to homa_udp_xmit.
 	 */
 	struct flowi flow;
 
@@ -372,8 +372,6 @@ int      homa_route_prefer_evict(struct homa_peertab *peertab,
 void     homa_route_remove(struct homa_route *route,
 			   struct homa_peertab *peertab);
 int      homa_route_validate(struct homa_rpc *rpc);
-void     homa_route_xmit(struct sk_buff *skb, struct homa_sock *hsk,
-			 struct homa_route *route, int priority);
 
 extern const struct rhashtable_params peer_ht_params;
 extern const struct rhashtable_params route_ht_params;
@@ -422,6 +420,34 @@ static inline void homa_peer_unlock(struct homa_peer *peer)
 static inline void homa_route_hold(struct homa_route *route)
 {
 	refcount_inc(&route->refs);
+}
+
+/**
+ * homa_route_dst() - Return the dst for a route, with a reference taken
+ * for the caller.
+ * @route:   Route whose dst is needed. Caller must hold a reference to it.
+ * Return:   The route's dst; the caller must release the reference.
+ */
+static inline struct dst_entry *homa_route_dst(struct homa_route *route)
+{
+	struct dst_entry *dst;
+
+	rcu_read_lock();
+	dst = rcu_dereference(route->dst);
+	dst_hold(dst);
+	rcu_read_unlock();
+	return dst;
+}
+
+/**
+ * homa_route_flow() - Return the flow that was used to look up a route's dst.
+ * @route:   Route whose flow is needed. Caller must hold a reference to it.
+ * Return:   The route's flow, valid as long as the caller holds its
+ *           reference to the route.
+ */
+static inline struct flowi *homa_route_flow(struct homa_route *route)
+{
+	return &route->flow;
 }
 
 /**

@@ -194,8 +194,10 @@ extern bool        mock_ipv6;
 extern bool        mock_ipv6_default;
 extern int         mock_kmalloc_errors;
 extern int         mock_kthread_create_errors;
+extern int         mock_pernet_init;
 extern int         mock_link_mbps;
 extern int         mock_log_wakeups;
+extern int         mock_log_udp;
 extern int         mock_log_rcu_sched;
 extern int         mock_max_grants;
 extern int         mock_max_skb_frags;
@@ -234,15 +236,6 @@ extern int         mock_wait_intr_irq_errors;
 extern int         mock_xmit_log_verbose;
 extern char        mock_xmit_prios[];
 extern int         mock_udp_create_errors;
-extern int         mock_udp_create_errno;
-extern int         mock_udp_release_calls;
-extern int         mock_udp_xmit_calls;
-extern struct udp_port_cfg mock_udp_port_cfg[2];
-extern struct udphdr mock_udp_last_header;
-extern int         mock_udp_last_family;
-extern int         mock_udp_last_tos;
-extern int         mock_udp_last_ip_summed;
-extern int         mock_udp_last_csum_offset;
 
 extern struct task_struct *current_task;
 

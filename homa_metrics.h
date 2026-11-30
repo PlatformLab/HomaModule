@@ -539,14 +539,14 @@ struct homa_metrics {
 	u64 peer_dst_refreshes;
 
 	/**
-	 * @control_xmit_errors: total number of control packets that
-	 * couldn't be sent because they didn't fit in the route's MTU.
+	 * @control_xmit_errors: total number of times ip_queue_xmit
+	 * failed when transmitting a control packet.
 	 */
 	u64 control_xmit_errors;
 
 	/**
-	 * @data_xmit_errors: total number of data packets that couldn't be
-	 * sent because they didn't fit in the route's MTU.
+	 * @data_xmit_errors: total number of times ip_queue_xmit
+	 * failed when transmitting a data packet.
 	 */
 	u64 data_xmit_errors;
 

@@ -72,13 +72,12 @@ struct homa_offload_core {
 };
 DECLARE_PER_CPU(struct homa_offload_core, homa_offload_core);
 
-int      homa_gro_complete(struct sk_buff *skb);
+int      homa_gro_complete(struct sock *sk, struct sk_buff *skb, int nhoff);
 void     homa_gro_gen2(struct homa *homa, struct sk_buff *skb);
 void     homa_gro_gen3(struct homa *homa, struct sk_buff *skb);
 struct sk_buff *homa_gro_receive(struct sock *sk, struct list_head *held_list,
 				 struct sk_buff *skb);
-int      homa_offload_end(void);
-int      homa_offload_init(void);
+void     homa_offload_init(void);
 void     homa_send_ipis(void);
 void     homa_set_softirq_cpu(struct sk_buff *skb, int cpu);
 

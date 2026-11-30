@@ -62,80 +62,6 @@ static const char *log_frags(skb_frag_t *frags, int num_frags,
 	return unit_log_get();
 }
 
-static void enable_gso(struct homa_rpc *rpc, int segments)
-{
-	struct dst_entry *dst = rcu_dereference(rpc->route->dst);
-
-	rpc->hsk->homa->max_gso_size = 100000;
-	dst->dev->gso_max_size = 100000;
-	dst->dev->gso_max_segs = 128;
-	rpc->msgout.max_gso_segs = segments;
-}
-
-/* Examine every actual UDP payload, not just the first linear DATA header. */
-static void check_gso_records(struct __test_metadata *_metadata,
-			      struct homa_rpc *rpc, struct sk_buff *skb,
-			      int first, int end, bool retransmit, u64 ack_id)
-{
-	struct skb_shared_info *shinfo = skb_shinfo(skb);
-	int offset = first, wire_offset = 0, records = 0;
-	u8 actual[8192], expected[8192];
-
-	while (offset < end) {
-		struct homa_data_hdr h;
-		int bytes = min(rpc->msgout.max_seg_data, end - offset);
-		int pool_offset = offset + (offset / rpc->msgout.max_seg_data + 1) *
-				  sizeof(struct homa_data_hdr);
-		int frag_index, copied = 0;
-
-		ASSERT_LE(bytes, sizeof(actual));
-		ASSERT_EQ(0, skb_copy_bits(skb, wire_offset, &h, sizeof(h)));
-		EXPECT_EQ(DATA, h.common.type);
-		EXPECT_EQ(rpc->hsk->port, ntohs(h.common.sport));
-		EXPECT_EQ(rpc->dport, ntohs(h.common.dport));
-		EXPECT_EQ(rpc->id, be64_to_cpu(h.common.sender_id));
-		EXPECT_EQ(rpc->msgout.length, ntohl(h.msg_length));
-		EXPECT_EQ(offset, ntohl(h.offset));
-		EXPECT_EQ(records == 0 ? retransmit : 0, h.retransmit);
-		if (records == 0)
-			IF_NO_STRIP(EXPECT_EQ(rpc->route->peer->cutoff_version,
-					      h.cutoff_version));
-		EXPECT_EQ(records == 0 ? ack_id : 0, be64_to_cpu(h.ack.client_id));
-		ASSERT_EQ(0, skb_copy_bits(skb, wire_offset + sizeof(h),
-					   actual, bytes));
-		for (frag_index = 0; frag_index < rpc->msgout.num_frags;
-		     frag_index++) {
-			skb_frag_t *frag = &rpc->msgout.frags[frag_index];
-			int take;
-
-			if (pool_offset >= skb_frag_size(frag)) {
-				pool_offset -= skb_frag_size(frag);
-				continue;
-			}
-			take = min_t(int, bytes - copied,
-				     skb_frag_size(frag) - pool_offset);
-			memcpy(expected + copied,
-			       unit_frag_first_byte(frag) + pool_offset, take);
-			copied += take;
-			pool_offset = 0;
-			if (copied == bytes)
-				break;
-		}
-		ASSERT_EQ(bytes, copied);
-		EXPECT_EQ(0, memcmp(actual, expected, bytes));
-		wire_offset += sizeof(h) + bytes;
-		offset += bytes;
-		records++;
-	}
-	EXPECT_EQ(wire_offset, skb->len);
-	EXPECT_EQ(end - first, homa_get_skb_info(skb)->data_bytes);
-	EXPECT_LE(shinfo->nr_frags, MAX_SKB_FRAGS);
-	EXPECT_EQ(records > 1 ? SKB_GSO_UDP_L4 : 0, shinfo->gso_type);
-	EXPECT_EQ(records > 1 ? records : 0, shinfo->gso_segs);
-	EXPECT_EQ(records > 1 ? sizeof(struct homa_data_hdr) +
-		  rpc->msgout.max_seg_data : 0, shinfo->gso_size);
-}
-
 FIXTURE(homa_outgoing) {
 	struct in6_addr client_ip[1];
 	int client_port;
@@ -252,53 +178,31 @@ TEST_F(homa_outgoing, homa_message_out_init__max_gso_segs)
 	homa_rpc_unlock(crpc);
 }
 
-TEST_F(homa_outgoing, homa_message_out_init__udp_mtu_geometry)
+TEST_F(homa_outgoing, homa_message_out_init__max_seg_data)
 {
 	union sockaddr_in_union addr = self->server_addr;
-	int ip_length;
+	struct homa_rpc *crpc;
 
 	mock_set_ipv6(&self->hsk);
 	addr.in6.sin6_family = AF_INET6;
-	/* A route MTU below the device MTU is usable in either family. */
-	for (ip_length = sizeof(struct iphdr); ip_length <= sizeof(struct ipv6hdr);
-	     ip_length += sizeof(struct ipv6hdr) - sizeof(struct iphdr)) {
-		struct homa_rpc *crpc;
 
-		addr.in6.sin6_addr = unit_get_in_addr(ip_length == sizeof(struct iphdr) ?
-						     "1.2.3.4" : "2001:db8::1");
-		crpc = homa_rpc_alloc_client(&self->hsk, &addr);
-		ASSERT_FALSE(IS_ERR(crpc));
-		mock_mtu = 1200;
-		EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
-		EXPECT_EQ(1200 - ip_length - 8 - 34, crpc->msgout.max_seg_data);
-		mock_mtu = ip_length + 8 + 34 + HOMA_MIN_SEG_DATA;
-		EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
-		EXPECT_EQ(HOMA_MIN_SEG_DATA, crpc->msgout.max_seg_data);
-		mock_mtu--;
-		EXPECT_EQ(-EHOSTUNREACH, homa_message_out_init(crpc, 10000));
-		EXPECT_STREQ("route has MTU too small for Homa", self->hsk.error_msg);
-		homa_rpc_unlock(crpc);
-	}
-}
-
-TEST_F(homa_outgoing, homa_message_out_init__gso_size_underflow_and_caps)
-{
-	struct homa_rpc *crpc = homa_rpc_alloc_client(&self->hsk,
-						      &self->server_addr);
-
+	/* IPv4 route. */
+	addr.in6.sin6_addr = unit_get_in_addr("1.2.3.4");
+	crpc = homa_rpc_alloc_client(&self->hsk, &addr);
 	ASSERT_FALSE(IS_ERR(crpc));
-	self->homa.max_gso_size = 1;
-	self->dev->gso_max_size = 1;
+	mock_mtu = 1200;
 	EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
-	EXPECT_EQ(1, crpc->msgout.max_gso_segs);
+	EXPECT_EQ(1200 - sizeof(struct iphdr) - sizeof(struct udphdr) -
+		  sizeof(struct homa_data_hdr), crpc->msgout.max_seg_data);
+	homa_rpc_unlock(crpc);
 
-	self->homa.max_gso_size = 1000000;
-	self->dev->gso_max_size = 1000000;
-	self->dev->gso_max_segs = 1000;
-	EXPECT_EQ(0, homa_message_out_init(crpc, 1000000));
-	EXPECT_LE(crpc->msgout.max_gso_segs *
-		  (sizeof(struct homa_data_hdr) + crpc->msgout.max_seg_data) +
-		  sizeof(struct iphdr) + sizeof(struct udphdr), U16_MAX);
+	/* IPv6 route. */
+	addr.in6.sin6_addr = unit_get_in_addr("2001:db8::1");
+	crpc = homa_rpc_alloc_client(&self->hsk, &addr);
+	ASSERT_FALSE(IS_ERR(crpc));
+	EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
+	EXPECT_EQ(1200 - sizeof(struct ipv6hdr) - sizeof(struct udphdr) -
+		  sizeof(struct homa_data_hdr), crpc->msgout.max_seg_data);
 	homa_rpc_unlock(crpc);
 }
 
@@ -433,7 +337,7 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__basics)
 		     log_frags(skb_shinfo(skb)->frags,
 		     	       skb_shinfo(skb)->nr_frags,
 			       crpc->msgout.max_seg_data, false));
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
+	h = (struct homa_data_hdr *)homa_header(skb);
 	EXPECT_EQ(1400, ntohl(h->offset));
 	kfree_skb(skb);
 }
@@ -514,7 +418,7 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__compute_num_segs)
 			       self->server_ip, self->server_port,
 			       self->client_id, 6000, 100);
 	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 10);
+	crpc->msgout.max_gso_segs = 10;
 
 	/* First call fills 2 segments. */
 	end = 4200;
@@ -592,6 +496,26 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__set_retransmit)
 		     homa_print_packet(skb, buffer, sizeof(buffer)));
 	kfree_skb(skb);
 }
+TEST_F(homa_outgoing, homa_tx_skb_alloc__priority_and_mark)
+{
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+	u32 end;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 2500, 100);
+	ASSERT_NE(NULL, crpc);
+	self->hsk.sock.sk_priority = 5;
+	self->hsk.sock.sk_mark = 7;
+
+	end = 1400;
+	skb = homa_tx_skb_alloc(crpc, 0, &end);
+	ASSERT_FALSE(IS_ERR(skb));
+	EXPECT_EQ(5, skb->priority);
+	EXPECT_EQ(7, skb->mark);
+	kfree_skb(skb);
+}
 TEST_F(homa_outgoing, homa_tx_skb_alloc__fill_in_skb_frags)
 {
 	struct homa_rpc *crpc;
@@ -603,15 +527,20 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__fill_in_skb_frags)
 			       self->server_ip, self->server_port,
 			       self->client_id, 20000, 100);
 	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 10);
+	crpc->msgout.max_gso_segs = 10;
 
 	end = 15000;
 	skb = homa_tx_skb_alloc(crpc, 5000, &end);
-	ASSERT_FALSE(IS_ERR(skb));
-	EXPECT_EQ(15400, end);
-	EXPECT_EQ(3, skb_shinfo(skb)->nr_frags);
-	EXPECT_EQ(8, skb_shinfo(skb)->gso_segs);
-	check_gso_records(_metadata, crpc, skb, 4200, end, false, 0);
+	if (IS_ERR(skb))
+		EXPECT_EQ(0, -PTR_ERR(skb));
+	unit_log_clear();
+	EXPECT_STREQ("4200-5599; offset 5600: 5600-6999; "
+		     "offset 7000: 7000-8399; offset 8400: 8400-9799; "
+		     "offset 9800: 9800-11199; offset 11200: 11200-12599; "
+		     "offset 12600: 12600-13999; offset 14000: 14000-15399",
+		     log_frags(skb_shinfo(skb)->frags,
+		     	       skb_shinfo(skb)->nr_frags,
+			       crpc->msgout.max_seg_data, false));
 	kfree_skb(skb);
 }
 TEST_F(homa_outgoing, homa_tx_skb_alloc__not_enough_frags_in_skb)
@@ -625,16 +554,20 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__not_enough_frags_in_skb)
 			       self->server_ip, self->server_port,
 			       self->client_id, 20000, 100);
 	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 10);
+	crpc->msgout.max_gso_segs = 10;
 	mock_max_skb_frags = 2;
 
 	end = 18000;
 	skb = homa_tx_skb_alloc(crpc, 4000, &end);
 	if (IS_ERR(skb))
 		EXPECT_EQ(0, -PTR_ERR(skb));
+	unit_log_clear();
+	EXPECT_STREQ("2800-4199; offset 4200: 4200-5599; "
+		     "offset 5600: 5600-6999",
+		     log_frags(skb_shinfo(skb)->frags,
+		     	       skb_shinfo(skb)->nr_frags,
+			       crpc->msgout.max_seg_data, false));
 	EXPECT_EQ(7000, end);
-	EXPECT_EQ(2, skb_shinfo(skb)->nr_frags);
-	check_gso_records(_metadata, crpc, skb, 2800, end, false, 0);
 	kfree_skb(skb);
 }
 TEST_F(homa_outgoing, homa_tx_skb_alloc__not_enough_frags_in_skb_must_drop_frag)
@@ -650,7 +583,7 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__not_enough_frags_in_skb_must_drop_frag)
 			       self->server_ip, self->server_port,
 			       self->client_id, 20000, 100);
 	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 10);
+	crpc->msgout.max_gso_segs = 10;
 	mock_max_skb_frags = 3;
 
 	end = 14000;
@@ -678,7 +611,7 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__not_enough_space_for_one_segment)
 			       self->server_ip, self->server_port,
 			       self->client_id, 20000, 100);
 	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 10);
+	crpc->msgout.max_gso_segs = 10;
 	mock_max_skb_frags = 1;
 
 	end = 14000;
@@ -723,7 +656,7 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__shinfo_gso_fields)
 			       self->server_ip, self->server_port,
 			       self->client_id, 5000, 100);
 	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 3);
+	crpc->msgout.max_gso_segs = 3;
 
 	/* First packet has only one segment. */
 	end = 1501;
@@ -747,7 +680,11 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__shinfo_gso_fields)
 	skb = homa_tx_skb_alloc(crpc, 0, &end);
 	if (IS_ERR(skb))
 		EXPECT_EQ(0, -PTR_ERR(skb));
-	check_gso_records(_metadata, crpc, skb, 0, 4200, false, 0);
+	unit_log_clear();
+	EXPECT_STREQ("0-1399; offset 1400: 1400-2799; offset 2800: 2800-4199",
+		     log_frags(skb_shinfo(skb)->frags,
+		     	       skb_shinfo(skb)->nr_frags,
+			       crpc->msgout.max_seg_data, false));
 	EXPECT_EQ(4200, end);
 	shinfo = skb_shinfo(skb);
 	EXPECT_EQ(3, shinfo->gso_segs);
@@ -767,7 +704,7 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__homa_info_fields)
 			       self->server_ip, self->server_port,
 			       self->client_id, 5000, 100);
 	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 3);
+	crpc->msgout.max_gso_segs = 3;
 
 	end = 5000;
 	skb = homa_tx_skb_alloc(crpc, 1500, &end);
@@ -780,124 +717,45 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__homa_info_fields)
 	kfree_skb(skb);
 }
 
-TEST_F(homa_outgoing, homa_tx_skb_alloc__all_headers_short_tail_and_private_retransmit)
+TEST_F(homa_outgoing, homa_tx_skb_alloc__other_segment_headers)
 {
-	struct homa_rpc *crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING,
-			self->client_ip, self->server_ip, self->server_port,
-			self->client_id, 5003, 100);
-	struct homa_peer *peer = crpc->route->peer;
-	struct sk_buff *original, *retrans;
-	struct homa_data_hdr h;
-	u8 pool_bytes[6000];
-	u32 end = 5003;
-	int i;
+	struct homa_data_hdr *h;
+	struct homa_rpc *crpc;
+	struct homa_peer *peer;
+	struct sk_buff *skb;
+	u32 end;
 
-	ASSERT_EQ(1, crpc->msgout.num_frags);
-	ASSERT_LE(skb_frag_size(crpc->msgout.frags), sizeof(pool_bytes));
-	memcpy(pool_bytes, unit_frag_first_byte(crpc->msgout.frags),
-	       skb_frag_size(crpc->msgout.frags));
-	enable_gso(crpc, 10);
-	IF_NO_STRIP(peer->cutoff_version = htons(7));
-	peer->num_acks = 1;
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 5000, 100);
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.max_gso_segs = 10;
+	crpc->msgout.next_xmit_offset = 5000;
+	peer = crpc->route->peer;
 	peer->acks[0].client_id = cpu_to_be64(90);
 	peer->acks[0].server_port = htons(99);
-	original = homa_tx_skb_alloc(crpc, 0, &end);
-	ASSERT_FALSE(IS_ERR(original));
-	EXPECT_EQ(5003, end);
-	EXPECT_EQ(4, skb_shinfo(original)->gso_segs);
-	EXPECT_EQ(5003 + 4 * 34, original->len);
-	check_gso_records(_metadata, crpc, original, 0, end, false, 90);
-	EXPECT_EQ(0, peer->num_acks);
-
-	crpc->msgout.next_xmit_offset = crpc->msgout.length;
-	IF_NO_STRIP(peer->cutoff_version = htons(8));
 	peer->num_acks = 1;
-	peer->acks[0].client_id = cpu_to_be64(92);
-	end = 5003;
-	retrans = homa_tx_skb_alloc(crpc, 1501, &end);
-	ASSERT_FALSE(IS_ERR(retrans));
-	EXPECT_EQ(5003, end);
-	check_gso_records(_metadata, crpc, retrans, 1400, end, true, 92);
-	EXPECT_EQ(0, peer->num_acks);
 
-	/* Mutating a retransmission must leave all in-flight headers intact. */
-	for (i = 0; i < 4; i++) {
-		ASSERT_EQ(0, skb_copy_bits(original, i * (1400 + 34), &h, sizeof(h)));
-		EXPECT_EQ(i * 1400, ntohl(h.offset));
-		EXPECT_EQ(0, h.retransmit);
-		IF_NO_STRIP(EXPECT_EQ(i == 0 ? htons(7) : 0, h.cutoff_version));
-		EXPECT_EQ(i == 0 ? 90 : 0, be64_to_cpu(h.ack.client_id));
-	}
-	EXPECT_EQ(0, memcmp(pool_bytes, unit_frag_first_byte(crpc->msgout.frags),
-			    skb_frag_size(crpc->msgout.frags)));
-	kfree_skb(original);
-	kfree_skb(retrans);
-}
-
-TEST_F(homa_outgoing, homa_tx_skb_alloc__pool_header_crosses_page)
-{
-	struct homa_rpc *crpc;
-	struct sk_buff *skb;
-	u32 end = 9000;
-
-	mock_no_high_order_pages = true;
-	mock_mtu = sizeof(struct iphdr) + 8 + 34 + PAGE_SIZE - 5;
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			self->server_ip, self->server_port, self->client_id,
-			9000, 100);
-	ASSERT_NE(NULL, crpc);
-	enable_gso(crpc, 10);
-	/* The second internal four-byte offset begins at PAGE_SIZE - 1. */
-	EXPECT_EQ(PAGE_SIZE - 5, crpc->msgout.max_seg_data);
+	end = 5000;
 	skb = homa_tx_skb_alloc(crpc, 0, &end);
 	ASSERT_FALSE(IS_ERR(skb));
-	EXPECT_EQ(9000, end);
-	check_gso_records(_metadata, crpc, skb, 0, end, false, 0);
+	EXPECT_EQ(4, skb_shinfo(skb)->gso_segs);
+	h = (struct homa_data_hdr *)homa_header(skb);
+	EXPECT_EQ(1, h->retransmit);
+	EXPECT_EQ(90, be64_to_cpu(h->ack.client_id));
+
+	/* The other segments use the headers in the tx pool, which must be
+	 * complete and must not have been modified.
+	 */
+	h = (struct homa_data_hdr *)(unit_frag_first_byte(crpc->msgout.frags) +
+				     sizeof(*h) + crpc->msgout.max_seg_data);
+	EXPECT_EQ(DATA, h->common.type);
+	EXPECT_EQ(self->client_id, be64_to_cpu(h->common.sender_id));
+	EXPECT_EQ(5000, ntohl(h->msg_length));
+	EXPECT_EQ(1400, ntohl(h->offset));
+	EXPECT_EQ(0, h->retransmit);
+	EXPECT_EQ(0, be64_to_cpu(h->ack.client_id));
 	kfree_skb(skb);
-}
-
-TEST_F(homa_outgoing, homa_tx_skb_send__existing_geometry_mtu_change)
-{
-	struct homa_rpc *crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING,
-			self->client_ip, self->server_ip, self->server_port,
-			self->client_id, 6000, 100);
-	u32 end = 6000;
-	int old_mtu = mock_mtu, calls = mock_udp_xmit_calls;
-
-	enable_gso(crpc, 10);
-	crpc->route->peer->num_acks = 1;
-	homa_rpc_lock(crpc);
-	mock_mtu--;
-	EXPECT_EQ(-EMSGSIZE, homa_tx_skb_send(crpc, 0, &end));
-	EXPECT_EQ(0, crpc->msgout.next_xmit_offset);
-	EXPECT_EQ(1400, crpc->msgout.max_seg_data);
-	EXPECT_EQ(1, crpc->route->peer->num_acks);
-	EXPECT_EQ(calls, mock_udp_xmit_calls);
-	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->data_xmit_errors));
-	EXPECT_EQ(-EHOSTUNREACH, crpc->error);
-	EXPECT_STREQ("route has MTU too small for Homa", self->hsk.error_msg);
-
-	mock_mtu = old_mtu + 1000;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 0, &end));
-	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->data_xmit_errors));
-	EXPECT_EQ(1400, crpc->msgout.max_seg_data);
-	EXPECT_EQ(6000, end);
-	homa_rpc_unlock(crpc);
-}
-TEST_F(homa_outgoing, homa_tx_skb_send__mtu_change_aborts_server_rpc)
-{
-	struct homa_rpc *srpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING,
-			self->client_ip, self->server_ip, self->client_port,
-			self->server_id, 100, 6000);
-	u32 end = 6000;
-
-	ASSERT_NE(NULL, srpc);
-	homa_rpc_lock(srpc);
-	mock_mtu--;
-	EXPECT_EQ(-EMSGSIZE, homa_tx_skb_send(srpc, 0, &end));
-	EXPECT_EQ(RPC_DEAD, srpc->state);
-	EXPECT_STREQ("route has MTU too small for Homa", self->hsk.error_msg);
-	homa_rpc_unlock(srpc);
 }
 
 TEST_F(homa_outgoing, homa_tx_skb_send__basics)
@@ -1079,35 +937,28 @@ TEST_F(homa_outgoing, __homa_xmit_control__pad_packet)
 	ASSERT_NE(NULL, srpc);
 	unit_log_clear();
 	homa_rpc_lock(srpc);
-	EXPECT_EQ(0, homa_xmit_control(BUSY, &h, sizeof(h), srpc));
-	EXPECT_STREQ("padded control packet with 5 bytes; xmit BUSY",
-		     unit_log_get());
-	EXPECT_EQ(sizeof(struct udphdr) + HOMA_MIN_PKT_LENGTH,
-		  ntohs(mock_udp_last_header.len));
+	EXPECT_EQ(0, homa_xmit_control(BUSY, &h, 10, srpc));
+	EXPECT_STREQ("padded control packet with 8 bytes; "
+			"xmit unknown packet type 0x0",
+			unit_log_get());
 	homa_rpc_unlock(srpc);
 }
-TEST_F(homa_outgoing, __homa_xmit_control__unsendable_padded_control)
+TEST_F(homa_outgoing, __homa_xmit_control__priority_and_mark)
 {
-	struct homa_busy_hdr busy = {.common.type = BUSY};
-	struct homa_ack_hdr ack = {.common.type = ACK};
-	int calls = mock_udp_xmit_calls;
+	struct homa_rpc *srpc;
+	struct homa_busy_hdr h;
 
-	mock_mtu = sizeof(struct iphdr) + 8 + HOMA_MIN_PKT_LENGTH - 1;
-	EXPECT_EQ(-EMSGSIZE, __homa_xmit_control(&busy, sizeof(busy),
-						self->route, &self->hsk));
-	EXPECT_EQ(calls, mock_udp_xmit_calls);
-	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->control_xmit_errors));
-	mock_mtu++;
-	EXPECT_EQ(0, __homa_xmit_control(&busy, sizeof(busy),
-					self->route, &self->hsk));
-	EXPECT_EQ(calls + 1, mock_udp_xmit_calls);
-	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->control_xmit_errors));
-
-	mock_mtu = sizeof(struct iphdr) + 8 + sizeof(ack) - 1;
-	EXPECT_EQ(-EMSGSIZE, __homa_xmit_control(&ack, sizeof(ack),
-						self->route, &self->hsk));
-	EXPECT_EQ(calls + 1, mock_udp_xmit_calls);
-	IF_NO_STRIP(EXPECT_EQ(2, homa_metrics_per_cpu()->control_xmit_errors));
+	srpc = unit_server_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, self->client_ip,
+		self->server_ip, self->client_port, 1111, 10000, 10000);
+	ASSERT_NE(NULL, srpc);
+	self->hsk.sock.sk_priority = 5;
+	self->hsk.sock.sk_mark = 7;
+	mock_log_udp = 1;
+	unit_log_clear();
+	homa_rpc_lock(srpc);
+	EXPECT_EQ(0, homa_xmit_control(BUSY, &h, sizeof(h), srpc));
+	homa_rpc_unlock(srpc);
+	EXPECT_SUBSTR("priority 5 mark 7", unit_log_get());
 }
 #ifndef __STRIP__ /* See strip.py */
 TEST_F(homa_outgoing, homa_xmit_unknown__basics)
@@ -1335,8 +1186,8 @@ TEST_F(homa_outgoing, homa_rpc_tx_end)
 	length = 1000;
 	h.msg_length = htonl(srpc->msgout.length);
 	h.offset = htonl(offset);
-	skb = unit_gro_skb(self->server_ip, self->client_ip, &h.common,
-			   length + sizeof(struct homa_skb_info));
+	skb = mock_skb_alloc(self->server_ip, self->client_ip, &h.common,
+			     length + sizeof(struct homa_skb_info), 0);
 	info = homa_get_skb_info(skb);
 	info->data_bytes = length;
 	info->dont_defer = 0;

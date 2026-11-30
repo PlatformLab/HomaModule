@@ -152,14 +152,15 @@ void homa_destroy(struct homa *homa)
  * homa_net_init() - Initialize a new struct homa_net.
  * @hnet:    Struct to initialize.
  * @homa:    The main Homa data structure to use for the net.
+ * @net:     The network namespace that @hnet belongs to.
  * Return:  0 on success, otherwise a negative errno.
  */
-int homa_net_init(struct homa_net *hnet, struct homa *homa)
+int homa_net_init(struct homa_net *hnet, struct homa *homa, struct net *net)
 {
 	memset(hnet, 0, sizeof(*hnet));
 	hnet->homa = homa;
 	hnet->prev_default_port = HOMA_MIN_DEFAULT_PORT - 1;
-	return 0;
+	return homa_udp_init(hnet, net);
 }
 
 /**
@@ -169,9 +170,6 @@ int homa_net_init(struct homa_net *hnet, struct homa *homa)
  */
 void homa_net_destroy(struct homa_net *hnet)
 {
-	/* Shutting down the sockets ends their RPCs and routes; the tunnel
-	 * sockets must stay available until then.
-	 */
 	homa_socktab_destroy(hnet->homa->socktab, hnet);
 	homa_udp_destroy(hnet);
 	homa_peer_free_net(hnet);

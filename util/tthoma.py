@@ -440,12 +440,16 @@ dispatcher = None
 # Total bytes in an IPv4 header
 ipv4_hdr_length = 20
 
-# Total header bytes in a Homa data packet, including Homa header and
-# IP header.
-data_hdr_length = 60 + ipv4_hdr_length
+# Total bytes in a UDP header.
+udp_hdr_length = 8
 
-# Total bytes in a Homa grant packet, including IP header (assume IPv4).
-grant_pkt_length = 33 + ipv4_hdr_length
+# Total header bytes in a Homa data packet, including Homa header, UDP
+# header and IP header.
+data_hdr_length = 34 + udp_hdr_length + ipv4_hdr_length
+
+# Total bytes in a Homa grant packet, including UDP and IP headers (assume
+# IPv4).
+grant_pkt_length = 18 + udp_hdr_length + ipv4_hdr_length
 
 # Total header bytes in a TCP packet (TCP and IP headers, assuming IPv4).
 tcp_hdr_length = ipv4_hdr_length + 20
@@ -2047,7 +2051,7 @@ class Dispatcher:
 
     patterns.append({
         'name': 'ip_xmit',
-        'regexp': 'calling homa_route_xmit: peer ([^,]+), id ([0-9]+), '
+        'regexp': 'calling homa_udp_xmit: peer ([^,]+), id ([0-9]+), '
                   'offset ([0-9]+), length ([0-9]+)'
     })
 
@@ -4872,7 +4876,7 @@ class AnalyzeGrants:
         Returns a list of events of interest for this analyzer. Elements
         in the list have one of the following forms:
         <time, "txdata", node, id, offset, length>
-            Time is when data packet was passed to homa_route_xmit on node.
+            Time is when data packet was passed to homa_udp_xmit on node.
             Id is an RPC id, offset is the offset of first data byte in packet
             and length is the number of data bytes in the packet.
         <time, "rxdata", node, id, offset, length>
