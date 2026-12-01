@@ -4058,13 +4058,13 @@ class AnalyzeDelay:
             if not data:
                 print('%-10s      0' % (label))
             else:
-                print('%-10s %6d %6.1f %6.1f %6.1f %6.1f %6.1f %6.1f %6.1f' % (label,
+                print('%-10s %7d %5.1f %6.1f %6.1f %6.1f %6.1f %7.1f %6.1f' % (label,
                     len(data), data[0][0], data[10*len(data)//100][0],
                     data[50*len(data)//100][0], data[90*len(data)//100][0],
                     data[99*len(data)//100][0], data[len(data)-1][0],
                     list_avg(data, 0)))
-        print('\nPhase        Count   Min    P10    P50    P90    P99    Max    Avg')
-        print('-------------------------------------------------------------------------')
+        print('\nPhase        Count   Min    P10    P50    P90    P99     Max    Avg')
+        print('-------------------------------------------------------------------')
         print('Data packets from messages <= %d bytes:' % (short_limit))
         print_pcts(short_to_nic, 'Xmit')
         print_pcts(short_to_gro, 'Net')
@@ -4285,9 +4285,9 @@ class AnalyzeDelay:
         app_queue_rsp = self.app_queue_rsp_wakeups
         app_queue_rsp.sort()
         print('\nDelays in handing off from one core to another:')
-        print('                               Count   Min    P10    P50    '
+        print('                                Count   Min    P10    P50    '
                 'P90    P99    Max    Avg')
-        print('------------------------------------------------------------'
+        print('-------------------------------------------------------------'
                 '------------------------')
 
         def print_percentiles(label: str, data: list[float]):
@@ -4358,9 +4358,9 @@ class AnalyzeDelay:
         qdisc_pacer_to_nic.sort(key = lambda t: t[0])
 
         print('\nDelays related to homa_qdisc:')
-        print('                               Count   Min    P10    P50    '
-                'P90    P99    Max    Avg')
-        print('------------------------------------------------------------'
+        print('                                Count   Min    P10    P50    '
+                'P90    P99     Max    Avg')
+        print('-------------------------------------------------------------'
                 '------------------------')
         for data, label in [[qdisc_defer_delays, 'Time deferred in homa_qdisc'],
                 [qdisc_pacer_to_nic, 'homa_qdisc pacer to NIC']]:
@@ -4368,7 +4368,7 @@ class AnalyzeDelay:
             if num == 0:
                 print('%-30s %6d' % (label, 0))
             else:
-                print('%-30s %6d %5.1f %6.1f %6.1f %6.1f %6.1f %6.1f %6.1f'
+                print('%-30s %6d %5.1f %6.1f %6.1f %6.1f %6.1f %7.1f %6.1f'
                     % (label, num, data[0][0], data[10*num//100][0],
                     data[50*num//100][0], data[90*num//100][0],
                     data[99*num//100][0], data[num-1][0], list_avg(data, 0)))
