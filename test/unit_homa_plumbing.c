@@ -944,7 +944,7 @@ TEST_F(homa_plumbing, homa_sendmsg__msg_control_not_in_user_space)
 	self->sendmsg_hdr.msg_control_is_user = 0;
 	EXPECT_EQ(EINVAL, -homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
-	EXPECT_STREQ("msg_control argument for sendmsg isn't in user space",
+	EXPECT_STREQ("msg_controllen must be 0 for sendmsg",
 		     self->hsk.error_msg);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 }

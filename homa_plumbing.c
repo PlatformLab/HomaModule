@@ -1253,7 +1253,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 
 	if (unlikely(!msg->msg_control_is_user)) {
 		tt_record("homa_sendmsg error: !msg->msg_control_is_user");
-		homa_sock_set_msg(hsk, "msg_control argument for sendmsg isn't in user space");
+		homa_sock_set_msg(hsk, "msg_controllen must be 0 for sendmsg");
 		result = -EINVAL;
 		goto error;
 	}
