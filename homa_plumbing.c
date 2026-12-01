@@ -1949,7 +1949,8 @@ int homa_dointvec(const struct ctl_table *table, int write,
 			homa->bpage_lease_usecs = 0;
 		/* busy_usecs:          no constraints */
 		/* cutoff_version:      no constraints */
-		/* dead_frags_limit:    no constraints */
+		if (homa->dead_frags_limit < 0)
+			homa->dead_frags_limit = 0;
 		if (homa->drop_bits < 0)
 			homa->drop_bits = 0;
 		/* gro_busy_usecs:      no constraints */
@@ -1958,7 +1959,8 @@ int homa_dointvec(const struct ctl_table *table, int write,
 		/* hijack_tcp:          no constraints */
 		if (homa->link_mbps < 1)
 			homa->link_mbps = 1;
-		/* max_dead_frags:      no constraints */
+		if (homa->max_dead_frags < 0)
+			homa->max_dead_frags = 0;
 		if (homa->max_gro_skbs < 1)
 			homa->max_gro_skbs = 1;
 		/* max_gso_size:        no constraints */

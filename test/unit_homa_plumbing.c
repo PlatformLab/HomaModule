@@ -1920,6 +1920,11 @@ TEST_F(homa_plumbing, homa_dointvec__clamp_values)
 	unit_sysctl(homa_dointvec, homa_ctl_table, "bpage_lease_usecs", -100);
 	EXPECT_EQ(0, self->homa.bpage_lease_usecs);
 
+	unit_sysctl(homa_dointvec, homa_ctl_table, "dead_frags_limit", 10);
+	EXPECT_EQ(10, self->homa.dead_frags_limit);
+	unit_sysctl(homa_dointvec, homa_ctl_table, "dead_frags_limit", -100);
+	EXPECT_EQ(0, self->homa.dead_frags_limit);
+
 	unit_sysctl(homa_dointvec, homa_ctl_table, "drop_bits", 10);
 	EXPECT_EQ(10, self->homa.drop_bits);
 	unit_sysctl(homa_dointvec, homa_ctl_table, "drop_bits", -100);
@@ -1929,6 +1934,11 @@ TEST_F(homa_plumbing, homa_dointvec__clamp_values)
 	EXPECT_EQ(100, self->homa.link_mbps);
 	unit_sysctl(homa_dointvec, homa_ctl_table, "link_mbps", -100);
 	EXPECT_EQ(1, self->homa.link_mbps);
+
+	unit_sysctl(homa_dointvec, homa_ctl_table, "max_dead_frags", 10);
+	EXPECT_EQ(10, self->homa.max_dead_frags);
+	unit_sysctl(homa_dointvec, homa_ctl_table, "max_dead_frags", -100);
+	EXPECT_EQ(0, self->homa.max_dead_frags);
 
 	unit_sysctl(homa_dointvec, homa_ctl_table, "max_gro_skbs", 10);
 	EXPECT_EQ(10, self->homa.max_gro_skbs);
