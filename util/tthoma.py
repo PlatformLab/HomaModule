@@ -2994,24 +2994,23 @@ class AnalyzeActivity:
         nodes = defaultdict(lambda : defaultdict(lambda: 0))
 
         for pkt in packets.values():
-            if not pkt['tx_node'] or not 'tso_length' in pkt:
+            if (not pkt['tx_node'] or not 'tso_length' in pkt
+                    or not 'nic' in pkt):
                 continue
             node_stats = nodes[pkt['tx_node']]
             node_stats['homa_pkts'] += 1
             node_stats['homa_bytes'] += pkt['tso_length']
 
         for pkt in grants.values():
-            if not pkt['tx_node']:
+            if not pkt['tx_node'] or not 'nic' in pkt:
                 continue
             node_stats = nodes[pkt['tx_node']]
             node_stats['homa_grants'] += 1
 
         for pkt in tcp_packets.values():
-            if not pkt['tx_node']:
+            if not pkt['tx_node'] or not 'nic' in pkt:
                 continue
             node_stats = nodes[pkt['tx_node']]
-            if not 'tso_length' in pkt:
-                continue
             length = pkt['tso_length']
             if length > 0:
                 node_stats['tcp_pkts'] += 1
@@ -3081,7 +3080,7 @@ class AnalyzeActivity:
         return num_starts, live_time/total_time, live_integral/total_time
 
     def output(self) -> None:
-        global rpcs, traces
+        global traces
 
         print('\n-------------------')
         print('Analyzer: activity')
@@ -3128,10 +3127,10 @@ class AnalyzeActivity:
             max_rpcs = -1
             max_rpcs_core = -1
             total_rpcs = 0
-            for core, rpcs in self.node_core_rpcs[node].items():
-                total_rpcs += rpcs
-                if rpcs > max_rpcs:
-                    max_rpcs = rpcs
+            for core, num_rpcs in self.node_core_rpcs[node].items():
+                total_rpcs += num_rpcs
+                if num_rpcs > max_rpcs:
+                    max_rpcs = num_rpcs
                     max_rpcs_core = core
 
             elapsed = traces[node]['elapsed_time']
@@ -9275,11 +9274,6 @@ class AnalyzePackets:
 
     def __init__(self, dispatcher: Dispatcher) -> None:
         dispatcher.interest('AnalyzeRpcs')
-
-        # offset -> Largest length that has occurred for that offset in a
-        # TSO packet.  Used to compute tso_offset field if it is
-        # missing
-        self.tso_lengths = defaultdict(lambda : -1)
         return
 
     def init_trace(self, trace: dict[str, Any]) -> None:
@@ -9376,8 +9370,6 @@ class AnalyzePackets:
         global packets
         p = packets[pkt_id(id, offset)]
         if not p['retransmits']:
-            if length > self.tso_lengths[offset]:
-                self.tso_lengths[offset] = length
             p['tso_length'] = length
         else:
             p['retransmits'][-1]['tso_length'] = length
@@ -9464,8 +9456,14 @@ class AnalyzePackets:
         global packets, rpcs, grants
         sync_error_printed = False
 
+        # (offset, msg_length) -> length of the TSO packet starting at
+        # offset in messages of length msg_length (the TSO layout of a
+        # message depends on its length). Used to fill in missing
+        # tso_length fields.
+        tso_lengths = {}
+
+        # First pass: fill in tso_lengths and any field values needed for that.
         missing_rpc = {}
-        new_pkts = []
         for pkt in packets.values():
             id = pkt['id']
             if id in rpcs:
@@ -9480,6 +9478,14 @@ class AnalyzePackets:
                     rx_rpc = rpcs[id^1]
                     if rx_rpc['in_length'] != None:
                         pkt['msg_length'] = rx_rpc['in_length']
+            if 'tso_length' in pkt and pkt['msg_length'] != None:
+                tso_lengths[(pkt['offset'], pkt['msg_length'])] = (
+                        pkt['tso_length'])
+
+        # Second pass: deduce other field values for packets.
+        new_pkts = []
+        for pkt in packets.values():
+            id = pkt['id']
             pkt['length'] = get_recv_length(pkt['offset'], pkt['msg_length'])
             if ('xmit' in pkt) and ('gro' in pkt) and (
                     (pkt['gro'] - pkt['xmit']) < -5.0):
@@ -9491,14 +9497,9 @@ class AnalyzePackets:
                     sync_error_printed = True
 
             if not 'tso_length' in pkt:
-                offset = pkt['offset']
-                if offset in self.tso_lengths:
-                    tso_length = self.tso_lengths[offset]
-                    msg_length = pkt['msg_length']
-                    if (msg_length != None) and ((offset + tso_length) > msg_length):
-                        pkt['tso_length'] = msg_length - offset
-                    else:
-                        pkt['tso_length'] = tso_length
+                key = (pkt['offset'], pkt['msg_length'])
+                if key in tso_lengths:
+                    pkt['tso_length'] = tso_lengths[key]
 
             if not 'tx_node' in pkt:
                 pkt['tx_node'] = get_rpc_node(id)
