@@ -1,0 +1,77 @@
+# Build homa.ko and run the unit tests against a RHEL kernel (kernel-devel).
+name: CI (RHEL)
+
+# Run for the RHEL branches and pull requests into them (a pull request's
+# branches filter matches its base branch). Pushes to other branches
+# don't run this; use workflow_dispatch to run it on one by hand.
+on:
+  push:
+    branches: [rhel8, rhel_9.5]
+  pull_request:
+    branches: [rhel8, rhel_9.5]
+  workflow_dispatch:
+
+jobs:
+  # Pick the RHEL target from the branch: a pull request's base, or the
+  # pushed branch. Branches for no RHEL target get an empty target, and
+  # the build is skipped.
+  select:
+    runs-on: ubuntu-24.04
+    env:
+      # Per-branch target: the container image and the exact kernel
+      # (kernel-devel) to build and test against. "repo" is the AlmaLinux
+      # repository the packages come from: a minor release that is no
+      # longer current is only in vault.almalinux.org.
+      TARGETS: >-
+        {
+          "rhel8":    {"image": "almalinux:8.10", "kver": "4.18.0-553.190.1.el8_10", "repo": "https://repo.almalinux.org/almalinux/8.10"},
+          "rhel_9.5": {"image": "almalinux:9.5",  "kver": "5.14.0-503.40.1.el9_5",  "repo": "https://vault.almalinux.org/9.5"}
+        }
+      BRANCH: ${{ github.base_ref || github.ref_name }}
+    outputs:
+      image: ${{ steps.select.outputs.image }}
+      kver: ${{ steps.select.outputs.kver }}
+      repo: ${{ steps.select.outputs.repo }}
+    steps:
+      - id: select
+        run: |
+          case "$BRANCH" in
+            *rhel_9.5*) name=rhel_9.5 ;;
+            *rhel8*)    name=rhel8 ;;
+            *)          name= ;;
+          esac
+          target='{}'
+          if [ -n "$name" ]; then
+            target=$(jq -c --arg name "$name" '.[$name]' <<< "$TARGETS")
+          fi
+          echo "Branch $BRANCH: target ${name:-none} $target"
+          for field in image kver repo; do
+            echo "$field=$(jq -r --arg f "$field" '.[$f] // ""' <<< "$target")" >> "$GITHUB_OUTPUT"
+          done
+
+  build-and-test:
+    needs: select
+    if: ${{ needs.select.outputs.image != '' }}
+    name: build-and-test (${{ needs.select.outputs.image }}, kernel ${{ needs.select.outputs.kver }})
+    runs-on: ubuntu-24.04
+    container: ${{ needs.select.outputs.image }} # run the build in a container for RHEL compatibility
+    env:
+      KVER: ${{ needs.select.outputs.kver }}
+      ALMA_REPO: ${{ needs.select.outputs.repo }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install kernel build dependencies
+        run: |
+          # Install from the target's repository only, not the image's
+          # mirrors: those carry just the current minor release.
+          dnf install -y --repo=baseos,appstream \
+            --setopt='*.mirrorlist=' \
+            --setopt="baseos.baseurl=$ALMA_REPO/BaseOS/\$basearch/os/" \
+            --setopt="appstream.baseurl=$ALMA_REPO/AppStream/\$basearch/os/" \
+            "kernel-devel-$KVER" gcc gcc-c++ make elfutils-libelf-devel libasan
+
+      - name: Build and test
+        uses: ./.github/actions/build-and-test
+        env:
+          KDIR: "/usr/src/kernels/${{ env.KVER }}.x86_64"
