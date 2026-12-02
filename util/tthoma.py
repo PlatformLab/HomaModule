@@ -82,7 +82,9 @@ TypeToDo = Any
 #                    returns. Missing if rx not live during trace.
 # sendmsg:           Time when homa_sendmsg was invoked
 # send_data_pkts:    List of outgoing data packets, sorted in order of
-#                    'xmit'.
+#                    'xmit'. This includes only TSO packets, not segments
+#                    generated from them (i.e. the packets will include a
+#                    'tso_length' field).
 # send_grant_pkts:   List of all outgoing grant packets
 # tx_live:           Range of times [start, end] when the outgoing message was
 #                    partially transmitted. Starts when homa_sendmsg is called,
@@ -935,17 +937,7 @@ def get_sorted_nodes() -> list[str]:
     if get_sorted_nodes.result != None:
         return get_sorted_nodes.result
 
-    # First see if all of the names contain numbers.
-    nodes = traces.keys()
-    got_nums = True
-    for node in nodes:
-        if extract_num(node) == None:
-            got_nums = False
-            break
-    if not got_nums:
-        get_sorted_nodes.result = sorted(nodes)
-    else:
-        get_sorted_nodes.result = sorted(nodes, key=lambda name : extract_num(name))
+    get_sorted_nodes.result = sort_nodes(traces.keys())
     return get_sorted_nodes.result
 get_sorted_nodes.result = None
 
@@ -1584,6 +1576,19 @@ def set_tcp_ip_node(tcp_endpoint: str, node: str) -> None:
     """
     key = tcp_endpoint[:-4]
     ip_to_node[key] = node
+
+def sort_nodes(nodes: Collection[str]) -> list[str]:
+    """
+    Returns a sorted copy of nodes (a collection of node names). Names
+    containing numbers come first, sorted by number; names without
+    numbers come last, sorted alphabetically.
+    """
+    def key(name: str) -> tuple[int, int, str]:
+        num = extract_num(name)
+        if num == None:
+            return (1, 0, name)
+        return (0, num, name)
+    return sorted(nodes, key=key)
 
 def sort_pkts(pkts: Collection[dict[str, Any]],
         keys: Collection[str]) -> list[dict[str, Any]]:
@@ -11284,7 +11289,7 @@ class AnalyzeRxsnapshot:
 
     def __init__(self, dispatcher: Dispatcher) -> None:
         global options
-        require_options('snapshot', 'time', 'node')
+        require_options('rxsnapshot', 'time', 'node')
         dispatcher.interest('AnalyzeRpcs')
         dispatcher.interest('AnalyzePackets')
 
@@ -12085,6 +12090,208 @@ class AnalyzeSmis:
         for smi in sorted(self.smis, key=lambda t : t[0]):
             start, end, node = smi
             print('%9.3f  %9.3f  %6.1f  %s' % (start, end, end - start, node))
+
+#------------------------------------------------
+# Analyzer: snapshot
+#------------------------------------------------
+class AnalyzeSnapshot:
+    """
+    Print out overall information about all of the live messages in the
+    cluster at a given point in time, including allocation of grants
+    across nodes.
+    """
+
+    def __init__(self, dispatcher: Dispatcher) -> None:
+        dispatcher.interest('AnalyzePackets')
+        dispatcher.interest('AnalyzeRpcs')
+        require_options('snapshot', 'time')
+
+    def output(self) -> None:
+        global packets, rpcs, options, traces, ip_to_node
+
+        # Node -> dict:
+        # live_tx_msgs:     Number of outgoing messages from this node that
+        #                   are live at the reference time.
+        # live_rx_msgs:     Number of incoming messages to this node that
+        #                   are live at the reference time.
+        # known_tx_msgs:    Number of outgoing messages for which at least
+        #                   one data packet has reached the receiver (can
+        #                   be inferred if receiver has sent grant).
+        # known_rx_msgs:    Number of incoming messages for which node has
+        #                   received at least one data packet (can be
+        #                   inferred if node has sent grant).
+        # tx_grants:        Number of outgoing messages with tx bytes that
+        #                   have been granted but not passed to NIC.
+        # tx_grant_bytes:   Total number of bytes granted but not passed to
+        #                   NIC, considering only messages in tx_grants.
+        # rx_grant_nodes:   List of node names for peers to which this node
+        #                   has outstanding grants for rx messages ('??' for
+        #                   unknown peers).
+        # rx_incoming:      Total number of incoming bytes (granted but not
+        #                   yet received) at the reference time, considering
+        #                   only messages for which a grant has been sent.
+        # tx_bytes:         Number of message bytes that have been transmitted
+        #                   by this node in the last 100 μsecs.
+        # rx_bytes:         Number of message bytes that have been received by
+        #                   this node in the last 100 μsecs.
+        # qdisc_bytes:      Bytes in tx_grant_bytes that are queued in
+        #                   homa_qdisc at the reference time (may exceed
+        #                   tx_grant_bytes if a packet extends beyond granted).
+        node_info = defaultdict(lambda: {'live_tx_msgs': 0, 'live_rx_msgs': 0,
+                'known_tx_msgs': 0, 'known_rx_msgs': 0, 'tx_grants': 0,
+                'tx_grant_bytes': 0, 'rx_grant_nodes': [], 'rx_incoming': 0,
+                'tx_bytes': 0, 'rx_bytes': 0, 'qdisc_bytes': 0})
+
+        # Collect data from RPCs.
+        for rpc in rpcs.values():
+            info = node_info[rpc['node']]
+
+            # Collect information about the rx side of rpc.
+            if 'rx_live' in rpc:
+                start, end = rpc['rx_live']
+                if end >= options.time and start < options.time:
+                    info['live_rx_msgs'] += 1
+
+                    rx_grant = 0
+                    for grant in rpc['send_grant_pkts']:
+                        if (grant['xmit'] < options.time and
+                                grant['offset'] > rx_grant):
+                            rx_grant = grant['offset']
+                    rx_offset = 0
+                    known = 0
+                    for pkt in rpc['softirq_data_pkts']:
+                        if pkt['softirq'] >= options.time:
+                            break
+                        tmp = pkt['offset'] + pkt['length']
+                        if tmp > rx_offset:
+                            rx_offset = tmp
+                        known = 1
+                    if rx_grant > rx_offset:
+                        if 'peer' in rpc:
+                            tx_node = ip_to_node.get(rpc['peer'], '??')
+                        else:
+                            tx_node = '??'
+                        info['rx_grant_nodes'].append(tx_node)
+                        info['rx_incoming'] += rx_grant - rx_offset
+                    if rx_grant > 0:
+                        known = 1
+                    info['known_rx_msgs'] += known
+
+            # Collect information about the tx side of rpc.
+            if 'tx_live' in rpc:
+                start, end = rpc['tx_live']
+                if end >= options.time and start < options.time:
+                    info['live_tx_msgs'] += 1
+
+                    tx_grant = 0
+                    for grant in rpc['softirq_grant_pkts']:
+                        if (grant['softirq'] < options.time and
+                                grant['offset'] > tx_grant):
+                            tx_grant = grant['offset']
+                    tx_offset = 0
+                    known = 0
+                    for pkt in rpc['send_data_pkts']:
+                        if pkt['xmit'] >= options.time:
+                            break
+                        if 'nic' in pkt and pkt['nic'] < options.time:
+                            tmp = pkt['offset'] + pkt['tso_length']
+                            if tmp > tx_offset:
+                                tx_offset = tmp
+                        elif tx_grant > 0:
+                            info['qdisc_bytes'] += pkt['tso_length']
+                        if 'softirq' in pkt and pkt['softirq'] < options.time:
+                            known = 1
+                    if tx_grant > tx_offset:
+                        info['tx_grants'] += 1
+                        info['tx_grant_bytes'] += tx_grant - tx_offset
+                    if tx_grant > 0:
+                        known = 1
+                    if not known:
+                        rx_id = rpc['id']^1
+                        if rx_id in rpcs:
+                            rx_rpc = rpcs[rx_id]
+                            if (rx_rpc['send_grant_pkts'] and
+                                    rx_rpc['send_grant_pkts'][0]['xmit'] <
+                                    options.time):
+                                known = 1
+                            if (rx_rpc['softirq_data_pkts'] and
+                                    rx_rpc['softirq_data_pkts'][0]['softirq'] <
+                                    options.time):
+                                known = 1
+                    info['known_tx_msgs'] += known
+
+        # Collect data from packets.
+        for pkt in packets.values():
+            if ('softirq' in pkt and pkt['softirq'] >= options.time - 100 and
+                    pkt['softirq'] < options.time):
+                node_info[pkt['rx_node']]['rx_bytes'] += pkt['length']
+            if ('tso_length' in pkt and 'nic' in pkt and
+                    pkt['nic'] >= options.time - 100 and
+                    pkt['nic'] < options.time):
+                node_info[pkt['tx_node']]['tx_bytes'] += pkt['tso_length']
+
+        print('\n----------------')
+        print('Analyzer: snapshot')
+        print('----------------')
+        print('Information about messages that are live (to/from all nodes) at')
+        print('time %.1f.' % (options.time))
+        print('Node:     Node name')
+        print('TxLive:   Number of live tx messages at reference time')
+        print('TxKnown:  Number of live tx messages for which at least one '
+                'packet has')
+        print('          been received by the reference time')
+        print('TxGrt:    Number of tx messages with bytes that have been '
+                'explicitly granted')
+        print('          but not yet passed to NIC at reference time')
+        print('TxGKB:    KB of data that have been explicitly granted but not '
+                'yet passed to')
+        print('          NIC, as of the reference time')
+        print('TxQdisc:  KB of TxGKB that is deferred in homa_qdisc; may '
+                'exceed TxGKB')
+        print('          if a packet extends past the grant')
+        print('TxGbps:   Rate of bytes passed to NIC in 100 μsec preceding '
+                'reference time')
+        print('RxLive:   Number of live rx messages at reference time')
+        print('RxKnown:  Number of rx messages for which at least one data '
+                'packet was')
+        print('          received by the reference time')
+        print('RxGrt:    Number of rx messages with outstanding grants at '
+                'reference time')
+        print('RxInc:    KB of incoming (granted but not received) data in '
+                'messages in')
+        print('          RxGrt, as of reference time')
+        print('RxGbps:   Rate of bytes received by SoftIRQ in 100 μsec '
+                'preceding reference time')
+        print('')
+        print('Node      TxLive TxKnown TxGrt TxGKB TxQdisc TxGbps ', end='')
+        print('RxLive RxKnown RxGrt RxInc RxGbps')
+        for node in get_sorted_nodes():
+            if not node in node_info:
+                continue
+            info = node_info[node]
+            print(' %-10s %4d   %5d %5d %5.0f   %5.0f %6.2f  ' % (node,
+                    info['live_tx_msgs'],
+                    info['known_tx_msgs'],
+                    info['tx_grants'],
+                    info['tx_grant_bytes'] * 1e-3,
+                    info['qdisc_bytes'] * 1e-3,
+                    info['tx_bytes'] * 8 / 100000.0), end='')
+            print('%5d   %5d %5d %5.0f %6.2f' % (info['live_rx_msgs'],
+                    info['known_rx_msgs'],
+                    len(info['rx_grant_nodes']),
+                    info['rx_incoming'] * 1e-3,
+                    info['rx_bytes'] * 8 / 100000.0))
+
+        print('\nFor each node, the peer names for all incoming messages with '
+                'outstanding grants:')
+        print('')
+        print('Node        RPC Peers')
+        for node in get_sorted_nodes():
+            if not node in node_info:
+                continue
+            info = node_info[node]
+            print(' %-10s %s' % (node,
+                    ' '.join(sort_nodes(info['rx_grant_nodes']))))
 
 #------------------------------------------------
 # Analyzer: sockqs
