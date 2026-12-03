@@ -365,12 +365,14 @@ tcp_rpcs = {}
 # tx_min_gro_free:Smallest value of pkt['gro'] - pkt['free_tx_skb'] for any
 #                 segment of a packet passed to NIC in this interval (None if
 #                 no packets freed)
+# tx_grants:      Number of outgoing messages with bytes that have been
+#                 explicitly granted but not yet passed to NIC
 # tx_grant_xmit:  Bytes of grant that have been passsed to ip*xmit but not yet
 #                 received by GRO, as of the end of the interval
 # tx_grant_gro:   Bytes of grant that have been received by GRO but not SoftIRQ,
 #                 as of the end of the interval
 # tx_grant_avl:   Bytes of grant that have been received by SoftIRQ but not
-#                 yet transmitted, as of the end of the interval
+#                 yet passed to the NIC, as of the end of the interval
 # tx_new_grants:  Bytes of grants that became available at SoftIRQ level
 #                 during the interval
 #
@@ -382,7 +384,7 @@ tcp_rpcs = {}
 # rx_bytes:       Number of bytes of data received by GRO during the interval
 # rx_grantable:   Number of incoming RPCs that have not been fully granted
 # rx_granted:     Bytes of grant that have been transmitted, but for which
-#                 corresponding data has not been transmitted
+#                 corresponding data has not been passed to NIC
 # rx_data_xmit:   Number of bytes of data that have been passed to ip*xmit by
 #                 the sender but not yet received by GRO, as of the end of
 #                 the interval
@@ -5903,9 +5905,12 @@ class AnalyzeIntervals:
         # grant_softirq: time and offset describe a grant processed by
         #                SoftIRQ on sender.
         # data:          time and offset describe a data packet passed to
-        #                ip*xmit by sender (offset is the byte just after the
+        #                NIC by sender (offset is the byte just after the
         #                last one in the packet).
-        global rpcs
+        # end:           end of the later of the two traces; ensures that
+        #                state after the last real event is recorded through
+        #                the end of each node's trace.
+        global rpcs, traces
 
         events = []
         id = rpc['id']
@@ -5913,16 +5918,18 @@ class AnalyzeIntervals:
         grant_softirq_offset = 0
         data_offset = 1e20
         prev_time = 0
+        tx_end = 0
         if id^1 in rpcs:
             tx_rpc = rpcs[id^1]
             tx_node = tx_rpc['node']
+            tx_end = traces[tx_node]['last_time']
             for grant in tx_rpc['softirq_grant_pkts']:
                 events.append([grant['softirq'], 'grant_softirq',
                         grant['offset']])
-            for pkt in tx_rpc['send_data_pkts']:
-                if 'xmit2' in pkt and 'tso_length' in pkt:
+            for pkt in tx_rpc['nic_data_pkts']:
+                if 'tso_length' in pkt:
                     offset = pkt['offset']
-                    events.append([pkt['xmit2'], 'data',
+                    events.append([pkt['nic'], 'data',
                             offset + pkt['tso_length']])
                     if offset < data_offset:
                         # Computes initial data_offset, for cases where initial
@@ -5930,18 +5937,22 @@ class AnalyzeIntervals:
                         data_offset = offset
 
         node = rpc['node']
+        rx_end = traces[node]['last_time']
         for grant in rpc['send_grant_pkts']:
             events.append([grant['xmit'], 'grant_xmit', grant['offset']])
         if not events:
             return
+        events.append([max(rx_end, tx_end), 'end', 0])
 
         for t, event, offset in sorted(events, key=lambda t : t[0]):
             if grant_xmit_offset > data_offset:
-                add_to_intervals(node, prev_time, t, 'rx_granted',
+                add_to_intervals(node, prev_time, min(t, rx_end), 'rx_granted',
                                     grant_xmit_offset - data_offset)
             if grant_softirq_offset > data_offset:
-                add_to_intervals(tx_node, prev_time, t, 'tx_grant_avl',
+                tx_t = min(t, tx_end)
+                add_to_intervals(tx_node, prev_time, tx_t, 'tx_grant_avl',
                                     grant_softirq_offset - data_offset)
+                add_to_intervals(tx_node, prev_time, tx_t, 'tx_grants', 1)
             if event == 'grant_xmit':
                 if offset > grant_xmit_offset:
                     grant_xmit_offset = offset
@@ -5951,6 +5962,8 @@ class AnalyzeIntervals:
             elif event == 'data':
                 if offset > data_offset:
                     data_offset = offset
+            elif event == 'end':
+                break
             else:
                 raise Exception('Unknown event type %s in add_grant_info' % (
                     event))
@@ -11088,7 +11101,7 @@ class AnalyzeRx:
                     'the interval\n')
             f.write('# Granted:    KB of grants that have been sent, but for '
                     'which corresponding\n')
-            f.write('#             data packets have not been transmitted by '
+            f.write('#             data packets have not been passed to NIC by '
                     'the peer\n')
             f.write('# IP:         KB of data that have been passed to ip*xmit '
                     'on sender but\n')
@@ -14589,14 +14602,17 @@ class AnalyzeTxintervals:
         print('GGro:        Average KB of grants that have been received by '
                 'GRO but not')
         print('             yet received by SoftIRQ')
+        print('TxGrt:       Average number of tx messages with bytes that have '
+                    'been granted')
+        print('             but not yet passed to NIC')
         print('GAvail:      Average KB of grants received by SoftIRQ but '
                     'data hasn\'t')
-        print('             been transmitted yet')
+        print('             been passed to NIC yet')
         print('GNew:        Average KB of new grants received by SoftIRQ '
                     'during the interval')
 
         print('\nNode        Gbps  Reqs  Resps  QDisc  NQEst  InNic ', end='')
-        print('NicRx GXmit  GGro GAvail  Gnew')
+        print('NicRx GXmit  GGro TxGrt GAvail  Gnew')
 
         if options.tx_qid != None:
             qid_msg = ' (considers only transmit queue %d)' % (options.tx_qid)
@@ -14669,16 +14685,19 @@ class AnalyzeTxintervals:
             f.write('# GGro:       KB of grants that have been received by GRO '
                     'but not yet\n')
             f.write('#             received by SoftIRQ\n')
+            f.write('# TxGrt:      Number of tx messages with bytes that have '
+                    'been granted\n')
+            f.write('#             but not yet passed to NIC\n')
             f.write('# GAvail:     KB of grants that have been received by '
                     'SoftIRQ but data hasn\'t\n')
-            f.write('#             been transmitted yet\n')
+            f.write('#             been passed to NIC yet\n')
             f.write('# GNew:       KB of new grants received by SoftIRQ '
                     'during the interval\n')
 
             f.write('\n#   Time   Gbps  TxKB  RPCs   Reqs  Resps')
             f.write(' Pkts Qdisc NicKB NQEst InNic NicRx FreeKB')
             f.write('  MinFr  MaxFr  MinGF  MaxGF')
-            f.write(' GXmit  GGro GAvail   GNew\n')
+            f.write(' GXmit  GGro TxGrt GAvail   GNew\n')
             total = 0
             for interval in intervals[node]:
                 if not 'tx_bytes' in interval:
@@ -14710,9 +14729,10 @@ class AnalyzeTxintervals:
                 max_gro_free = '%.1f' % v if v != None else ''
                 f.write(' %6s %6s %6s %6s' % (min_free, max_free, min_gro_free,
                         max_gro_free))
-                f.write(' %5.0f %5.0f  %5.0f %5.0f\n'
+                f.write(' %5.0f %5.0f %5.0f  %5.0f  %5.0f\n'
                         % (interval['tx_grant_xmit'] * 1e-3,
                         interval['tx_grant_gro'] * 1e-3,
+                        interval['tx_grants'],
                         interval['tx_grant_avl'] * 1e-3,
                         interval['tx_new_grants'] * 1e-3))
             f.close()
@@ -14727,10 +14747,11 @@ class AnalyzeTxintervals:
                     interval_avg(node, 'tx_qdisc') * 1e-3,
                     interval_avg(node, 'tx_q') * 8 / (options.gbps * 1000),
                     interval_avg(node, 'tx_in_nic') * 1e-3), end='')
-            print('%5.1f %5.1f %5.1f  %5.1f %5.1f' % (
+            print('%5.1f %5.1f %5.1f %5.1f  %5.1f %5.1f' % (
                     interval_avg(node, 'tx_nic_rx') * 1e-3,
                     interval_avg(node, 'tx_grant_xmit') * 1e-3,
                     interval_avg(node, 'tx_grant_gro') * 1e-3,
+                    interval_avg(node, 'tx_grants'),
                     interval_avg(node, 'tx_grant_avl') * 1e-3,
                     interval_avg(node, 'tx_new_grants') * 1e-3))
 
