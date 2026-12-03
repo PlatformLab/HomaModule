@@ -290,6 +290,13 @@ struct ctl_table homa_ctl_table[] = {
 		.proc_handler	= homa_dointvec
 	},
 	{
+		.procname	= "max_active_sched_tx",
+		.data		= OFFSET(max_active_sched_tx),
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= homa_dointvec
+	},
+	{
 		.procname	= "max_dead_frags",
 		.data		= OFFSET(max_dead_frags),
 		.maxlen		= sizeof(int),
@@ -1959,6 +1966,8 @@ int homa_dointvec(const struct ctl_table *table, int write,
 		/* hijack_tcp:          no constraints */
 		if (homa->link_mbps < 1)
 			homa->link_mbps = 1;
+		if (homa->max_active_sched_tx < 1)
+			homa->max_active_sched_tx = 1;
 		if (homa->max_dead_frags < 0)
 			homa->max_dead_frags = 0;
 		if (homa->max_gro_skbs < 1)

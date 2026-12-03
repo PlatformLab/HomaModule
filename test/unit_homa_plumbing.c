@@ -1935,6 +1935,12 @@ TEST_F(homa_plumbing, homa_dointvec__clamp_values)
 	unit_sysctl(homa_dointvec, homa_ctl_table, "link_mbps", -100);
 	EXPECT_EQ(1, self->homa.link_mbps);
 
+	unit_sysctl(homa_dointvec, homa_ctl_table, "max_active_sched_tx", 10);
+	EXPECT_EQ(10, self->homa.max_active_sched_tx);
+	unit_sysctl(homa_dointvec, homa_ctl_table, "max_active_sched_tx",
+		    -100);
+	EXPECT_EQ(1, self->homa.max_active_sched_tx);
+
 	unit_sysctl(homa_dointvec, homa_ctl_table, "max_dead_frags", 10);
 	EXPECT_EQ(10, self->homa.max_dead_frags);
 	unit_sysctl(homa_dointvec, homa_ctl_table, "max_dead_frags", -100);

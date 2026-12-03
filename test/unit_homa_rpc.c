@@ -424,6 +424,19 @@ TEST_F(homa_rpc, homa_rpc_end__already_dead)
 	homa_rpc_end(crpc);
 	EXPECT_STREQ("", unit_log_get());
 }
+TEST_F(homa_rpc, homa_rpc_end__release_tx_message)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 100);
+
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.active = true;
+	self->homa.tx_num_active = 1;
+	homa_rpc_end(crpc);
+	EXPECT_FALSE(crpc->msgout.active);
+	EXPECT_EQ(0, self->homa.tx_num_active);
+}
 TEST_F(homa_rpc, homa_rpc_end__remove_from_ready_rpcs)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,

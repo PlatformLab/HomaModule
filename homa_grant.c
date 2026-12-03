@@ -144,12 +144,7 @@ struct homa_grant *homa_grant_alloc(struct homa *homa)
 	grant->window_param = 0;
 	grant->max_overcommit = 8;
 	grant->fifo_grant_increment = 50000;
-
-	/* Disable FIFO grants by default: there are pathologies at high
-	 * load where too many FIFO grants are being issued, resulting in
-	 * a significant drop in througput.
-	 */
-	grant->fifo_fraction = 0;
+	grant->fifo_fraction = 50;
 
 #ifndef __STRIP__ /* See strip.py */
 	grant->sysctl_header = register_net_sysctl(&init_net, "net/homa",

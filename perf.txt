@@ -2,6 +2,13 @@ This file contains various notes and lessons learned concerning performance
 of the Homa Linux kernel module.  The notes are in reverse chronological
 order.
 
+72. (December 2026) Implemented new max_active_sched_tx sysctl parameter
+to limit the number of outgoing scheduled messages under transmission at
+once, in order to limit the number of grants that can be received at once.
+Needed to prevent loss of throughput under high load; see the comment for
+max_active_sched_tx for details. Implementing this also eliminated problems
+that had been occurring with nonzero grant_fifo_fraction.
+
 71. (May 2026) Changed grant mechanism to maintain active_rpcs as an unsorted
 array, which means it must be scanned to make decisions based on grant
 priority. Here is the cost of those scans, measured running cp_vs_tcp -w4

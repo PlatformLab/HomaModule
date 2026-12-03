@@ -644,6 +644,13 @@ will be allocated to Homa; the remainder will be allocated to TCP.
 An integer value specifying the bandwidth of this machine's uplink to
 the top-of-rack switch, in units of 1e06 bits per second.
 .TP
+.IR max_active_sched_tx
+Maximum number of outgoing messages needing grants that may transmit at once.
+Without this limit, an overloaded sender
+can start messages to dozens of receivers at once, then get back more grants
+than it can use promptly. A receiver whose grants are all stalled at such
+senders can't keep its downlink busy.
+.TP
 .IR max_dead_buffs
 This parameter is updated by Homa to reflect the largest number of packet
 buffers occupied by dead (but not yet reaped) RPCs in a single socket at

@@ -78,6 +78,17 @@ static const char *log_frags(skb_frag_t *frags, int num_frags,
 	return unit_log_get();
 }
 
+/* Return a string listing the ids of the RPCs in homa->tx_inactive_rpcs. */
+static const char *log_tx_inactive(struct homa *homa)
+{
+	struct homa_rpc *rpc;
+
+	unit_log_clear();
+	list_for_each_entry(rpc, &homa->tx_inactive_rpcs, tx_inactive_links)
+		unit_log_printf(" ", "%llu", rpc->id);
+	return unit_log_get();
+}
+
 FIXTURE(homa_outgoing) {
 	struct in6_addr client_ip[1];
 	int client_port;
@@ -1334,6 +1345,70 @@ TEST_F(homa_outgoing, homa_xmit_data__rpc_ended)
 	EXPECT_EQ(1400, crpc->msgout.next_xmit_offset);
 }
 #ifndef __STRIP__ /* See strip.py */
+TEST_F(homa_outgoing, homa_xmit_data__not_activated)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	unit_log_clear();
+	homa_rpc_lock(crpc);
+	homa_xmit_data(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_EQ(0, crpc->msgout.next_xmit_offset);
+	EXPECT_STREQ("1234", log_tx_inactive(&self->homa));
+}
+TEST_F(homa_outgoing, homa_xmit_data__activated)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	unit_log_clear();
+	homa_rpc_lock(crpc);
+	homa_xmit_data(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("xmit DATA 1400@0", unit_log_get());
+	EXPECT_TRUE(crpc->msgout.active);
+	EXPECT_EQ(1, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_xmit_data__already_active)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	crpc->msgout.active = true;
+	unit_log_clear();
+	homa_rpc_lock(crpc);
+	homa_xmit_data(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("xmit DATA 1400@0", unit_log_get());
+	EXPECT_EQ(1, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_xmit_data__admission_not_needed_after_first_packet)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	crpc->msgout.next_xmit_offset = 1400;
+	crpc->msgout.granted = 2800;
+	unit_log_clear();
+	homa_rpc_lock(crpc);
+	homa_xmit_data(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("xmit DATA 1400@1400", unit_log_get());
+	EXPECT_STREQ("", log_tx_inactive(&self->homa));
+}
 TEST_F(homa_outgoing, homa_xmit_data__stop_because_no_more_granted)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
@@ -1488,6 +1563,310 @@ TEST_F(homa_outgoing, homa_xmit_data__metrics_for_server_rpc)
 	homa_rpc_unlock(srpc);
 }
 #endif /* See strip.py */
+TEST_F(homa_outgoing, homa_xmit_data__release_after_last_packet)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 4000, 1000);
+
+	crpc->msgout.active = true;
+	self->homa.tx_num_active = 1;
+	homa_rpc_lock(crpc);
+	homa_xmit_data(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_EQ(4000, crpc->msgout.next_xmit_offset);
+	EXPECT_FALSE(crpc->msgout.active);
+	EXPECT_EQ(0, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_xmit_data__dont_release_message_not_fully_sent)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	crpc->msgout.active = true;
+	self->homa.tx_num_active = 1;
+	homa_rpc_lock(crpc);
+	homa_xmit_data(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_EQ(1400, crpc->msgout.next_xmit_offset);
+	EXPECT_TRUE(crpc->msgout.active);
+	EXPECT_EQ(1, self->homa.tx_num_active);
+}
+
+TEST_F(homa_outgoing, homa_tx_precedes)
+{
+	struct homa_rpc *crpc1, *crpc2;
+
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 20000, 1000);
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 30000, 1000);
+	crpc1->msgout.init_time = 2000;
+	crpc2->msgout.init_time = 1000;
+
+	/* Different bytes remaining. */
+	EXPECT_TRUE(homa_tx_precedes(crpc1, crpc2));
+	EXPECT_FALSE(homa_tx_precedes(crpc2, crpc1));
+
+	/* Longer message, but fewer bytes remaining. */
+	crpc2->msgout.next_xmit_offset = 15000;
+	EXPECT_FALSE(homa_tx_precedes(crpc1, crpc2));
+	EXPECT_TRUE(homa_tx_precedes(crpc2, crpc1));
+
+	/* Same bytes remaining. */
+	crpc2->msgout.next_xmit_offset = 10000;
+	EXPECT_FALSE(homa_tx_precedes(crpc1, crpc2));
+	EXPECT_TRUE(homa_tx_precedes(crpc2, crpc1));
+}
+
+TEST_F(homa_outgoing, homa_tx_activate__message_entirely_unscheduled)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 4000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	EXPECT_TRUE(homa_tx_activate(crpc));
+	EXPECT_FALSE(crpc->msgout.active);
+	EXPECT_EQ(1, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_tx_activate__already_active)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	crpc->msgout.active = true;
+	EXPECT_TRUE(homa_tx_activate(crpc));
+	EXPECT_EQ(1, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_tx_activate__room_available)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 2;
+	self->homa.tx_num_active = 1;
+	EXPECT_TRUE(homa_tx_activate(crpc));
+	EXPECT_TRUE(crpc->msgout.active);
+	EXPECT_EQ(2, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_tx_activate__room_available_but_others_waiting)
+{
+	struct homa_rpc *crpc1, *crpc2;
+
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 20000, 1000);
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 30000, 1000);
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	EXPECT_FALSE(homa_tx_activate(crpc2));
+
+	self->homa.tx_num_active = 0;
+	EXPECT_FALSE(homa_tx_activate(crpc1));
+	EXPECT_FALSE(crpc1->msgout.active);
+	EXPECT_STREQ("1234 1236", log_tx_inactive(&self->homa));
+}
+TEST_F(homa_outgoing, homa_tx_activate__already_waiting)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	EXPECT_FALSE(homa_tx_activate(crpc));
+	EXPECT_FALSE(homa_tx_activate(crpc));
+	EXPECT_STREQ("1234", log_tx_inactive(&self->homa));
+}
+TEST_F(homa_outgoing, homa_tx_activate__sort_waiting_rpcs)
+{
+	struct homa_rpc *crpc1, *crpc2, *crpc3, *crpc4;
+
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 30000, 1000);
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 20000, 1000);
+	crpc3 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 4, 40000, 1000);
+	crpc4 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 6, 20000, 1000);
+	crpc2->msgout.init_time = 1000;
+	crpc4->msgout.init_time = 2000;
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	unit_log_clear();
+	EXPECT_FALSE(homa_tx_activate(crpc1));
+	EXPECT_FALSE(homa_tx_activate(crpc2));
+	EXPECT_FALSE(homa_tx_activate(crpc3));
+	EXPECT_FALSE(homa_tx_activate(crpc4));
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_STREQ("1236 1240 1234 1238", log_tx_inactive(&self->homa));
+}
+TEST_F(homa_outgoing, homa_tx_activate__call_queue_work)
+{
+	struct homa_rpc *crpc1, *crpc2;
+
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 20000, 1000);
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 30000, 1000);
+	self->homa.max_active_sched_tx = 2;
+	self->homa.tx_num_active = 2;
+
+	/* No room: don't queue work. */
+	unit_log_clear();
+	EXPECT_FALSE(homa_tx_activate(crpc1));
+	EXPECT_STREQ("", unit_log_get());
+
+	/* Room exists: queue work. */
+	self->homa.tx_num_active = 1;
+	EXPECT_FALSE(homa_tx_activate(crpc2));
+	EXPECT_STREQ("work queued for system_bh_wq", unit_log_get());
+}
+
+TEST_F(homa_outgoing, homa_tx_active_cleanup__basics)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	EXPECT_TRUE(homa_tx_activate(crpc));
+	EXPECT_TRUE(crpc->msgout.active);
+	EXPECT_EQ(1, self->homa.tx_num_active);
+	unit_log_clear();
+	homa_tx_active_cleanup(crpc);
+	EXPECT_FALSE(crpc->msgout.active);
+	EXPECT_EQ(0, self->homa.tx_num_active);
+	EXPECT_STREQ("", unit_log_get());
+}
+TEST_F(homa_outgoing, homa_tx_active_cleanup__not_active_or_waiting)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.tx_num_active = 3;
+	homa_tx_active_cleanup(crpc);
+	EXPECT_EQ(3, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_tx_active_cleanup__remove_from_waiting)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	EXPECT_FALSE(homa_tx_activate(crpc));
+	EXPECT_STREQ("1234", log_tx_inactive(&self->homa));
+	homa_tx_active_cleanup(crpc);
+	EXPECT_STREQ("", log_tx_inactive(&self->homa));
+	EXPECT_EQ(1, self->homa.tx_num_active);
+}
+TEST_F(homa_outgoing, homa_tx_active_cleanup__active_others_waiting)
+{
+	struct homa_rpc *crpc1, *crpc2;
+
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 20000, 1000);
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 20000, 1000);
+	self->homa.max_active_sched_tx = 1;
+	EXPECT_TRUE(homa_tx_activate(crpc1));
+	EXPECT_FALSE(homa_tx_activate(crpc2));
+	unit_log_clear();
+	homa_tx_active_cleanup(crpc1);
+	EXPECT_EQ(0, self->homa.tx_num_active);
+	EXPECT_STREQ("work queued for system_bh_wq", unit_log_get());
+}
+
+TEST_F(homa_outgoing, homa_tx_activate_worker__basics)
+{
+	struct homa_rpc *crpc1, *crpc2;
+
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 20000, 1000);
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 30000, 1000);
+	self->homa.max_active_sched_tx = 2;
+	self->homa.tx_num_active = 2;
+	EXPECT_FALSE(homa_tx_activate(crpc1));
+	EXPECT_FALSE(homa_tx_activate(crpc2));
+
+	self->homa.tx_num_active = 1;
+	unit_log_clear();
+	homa_tx_activate_worker(&self->homa.tx_activate_work);
+	EXPECT_STREQ("xmit DATA 1400@0", unit_log_get());
+	EXPECT_TRUE(crpc1->msgout.active);
+	EXPECT_FALSE(crpc2->msgout.active);
+	EXPECT_EQ(2, self->homa.tx_num_active);
+	EXPECT_STREQ("1236", log_tx_inactive(&self->homa));
+}
+TEST_F(homa_outgoing, homa_tx_activate_worker__activate_multiple)
+{
+	struct homa_rpc *crpc1, *crpc2;
+
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 20000, 1000);
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 30000, 1000);
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	EXPECT_FALSE(homa_tx_activate(crpc1));
+	EXPECT_FALSE(homa_tx_activate(crpc2));
+
+	self->homa.max_active_sched_tx = 10;
+	unit_log_clear();
+	homa_tx_activate_worker(&self->homa.tx_activate_work);
+	EXPECT_STREQ("xmit DATA 1400@0; xmit DATA 1400@0", unit_log_get());
+	EXPECT_EQ(3, self->homa.tx_num_active);
+	EXPECT_STREQ("", log_tx_inactive(&self->homa));
+}
+TEST_F(homa_outgoing, homa_tx_activate_worker__rpc_dead)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 1000);
+
+	self->homa.max_active_sched_tx = 1;
+	self->homa.tx_num_active = 1;
+	EXPECT_FALSE(homa_tx_activate(crpc));
+
+	/* Simulate homa_rpc_end running just after the RPC leaves
+	 * tx_inactive_rpcs.
+	 */
+	crpc->state = RPC_DEAD;
+	self->homa.tx_num_active = 0;
+	unit_log_clear();
+	homa_tx_activate_worker(&self->homa.tx_activate_work);
+	crpc->state = RPC_OUTGOING;
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_FALSE(crpc->msgout.active);
+	EXPECT_EQ(0, self->homa.tx_num_active);
+}
 
 TEST_F(homa_outgoing, homa_resend_data__basics)
 {

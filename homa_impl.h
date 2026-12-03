@@ -194,6 +194,40 @@ struct homa {
 	 */
 	int tx_page_pool_min_kb;
 
+	/**
+	 * @max_active_sched_tx: Maximum number of outgoing messages needing
+	 * grants that may transmit at once; others wait in @tx_inactive_rpcs.
+	 * Without this limit, an overloaded sender can start messages to
+	 * dozens of receivers at once, then get back more grants than it
+	 * can use promptly. A receiver whose grants are all stalled at such
+	 * senders can't keep its downlink busy. Set externally via sysctl.
+	 */
+	int max_active_sched_tx;
+
+	/**
+	 * @tx_lock: Protects @tx_num_active, @tx_inactive_rpcs, and RPCs'
+	 * msgout.active.
+	 */
+	spinlock_t tx_lock;
+
+	/**
+	 * @tx_num_active: Number of outgoing messages whose msgout.active is
+	 * set.
+	 */
+	int tx_num_active;
+
+	/**
+	 * @tx_inactive_rpcs: RPCs whose outgoing messages are waiting to
+	 * become active, in SRPT order linked through tx_inactive_links.
+	 */
+	struct list_head tx_inactive_rpcs;
+
+	/**
+	 * @tx_activate_work: Used to make messages in @tx_inactive_rpcs active
+	 * (and start their transmission) once there is room for them.
+	 */
+	struct work_struct tx_activate_work;
+
 #ifndef __STRIP__ /* See strip.py */
 	/**
 	 * @unsched_bytes: The number of bytes that may be sent in a
@@ -653,6 +687,10 @@ void     homa_timer(struct homa *homa);
 void     homa_timer_check_ack(struct homa_rpc *rpc);
 void     homa_timer_check_rpc(struct homa_rpc *rpc);
 int      homa_timer_main(void *transport);
+bool     homa_tx_activate(struct homa_rpc *rpc);
+void     homa_tx_activate_worker(struct work_struct *work);
+void     homa_tx_active_cleanup(struct homa_rpc *rpc);
+bool     homa_tx_precedes(struct homa_rpc *rpc1, struct homa_rpc *rpc2);
 int      homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 				bool xmit);
 struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end);

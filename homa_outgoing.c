@@ -651,6 +651,9 @@ void homa_xmit_data(struct homa_rpc *rpc)
 
 	while (rpc->state != RPC_DEAD) {
 		xmit_offset = rpc->msgout.next_xmit_offset;
+		if (xmit_offset == 0 && !READ_ONCE(rpc->msgout.active) &&
+		    !homa_tx_activate(rpc))
+			break;
 
 		/* Pairs with smp_store_release in homa_tx_copy_from_user. */
 		copied = smp_load_acquire(&rpc->msgout.copied_from_user);
@@ -705,6 +708,163 @@ void homa_xmit_data(struct homa_rpc *rpc)
 				   rpc->msgout.length);
 		}
 #endif /* See strip.py */
+	}
+
+	/* If the message has been fully transmitted, must clean up info
+	 * related to active messages (there could still be packets queued
+	 * in homa_qdisc, but their high SRPT priority will get them out soon).
+	 */
+	if (READ_ONCE(rpc->msgout.active) &&
+	    rpc->msgout.next_xmit_offset >= rpc->msgout.length)
+		homa_tx_active_cleanup(rpc);
+}
+
+/**
+ * homa_tx_precedes() - Determine which of two RPCs has higher SRPT
+ * priority for transmission (ties go to the older message).
+ * @rpc1:    RPC to compare.
+ * @rpc2:    RPC to compare; must be different from @rpc1.
+ * Return:   True if @rpc1 should be transmitted before @rpc2, false if
+ *           @rpc2 should be transmitted before @rpc1.
+ */
+bool homa_tx_precedes(struct homa_rpc *rpc1, struct homa_rpc *rpc2)
+{
+	int left1 = rpc1->msgout.length - rpc1->msgout.next_xmit_offset;
+	int left2 = rpc2->msgout.length - rpc2->msgout.next_xmit_offset;
+
+	if (left1 != left2)
+		return left1 < left2;
+	return rpc1->msgout.init_time < rpc2->msgout.init_time;
+}
+
+/**
+ * homa_tx_activate() - Invoked before transmitting the first packet of an
+ * outgoing message. Decides whether the message can become active now,
+ * given homa->max_active_sched_tx.
+ * @rpc:     RPC whose outgoing message is about to start transmission.
+ *           Must be locked by caller.
+ * Return:   True means the message may be transmitted now; false means
+ *           it must not be transmitted (@rpc has been queued and will be
+ *           transmitted later).
+ */
+bool homa_tx_activate(struct homa_rpc *rpc)
+	__must_hold(rpc->bucket->lock)
+{
+	struct homa *homa = rpc->hsk->homa;
+	struct homa_rpc *other;
+	bool result = true;
+
+	/* Limits apply only to messages that need grants. */
+	if (rpc->msgout.unscheduled >= rpc->msgout.length)
+		return true;
+
+	spin_lock_bh(&homa->tx_lock);
+	if (rpc->msgout.active)
+		goto done;
+	if (homa->tx_num_active < homa->max_active_sched_tx &&
+	    list_empty(&homa->tx_inactive_rpcs)) {
+		WRITE_ONCE(rpc->msgout.active, true);
+		homa->tx_num_active++;
+		tt_record2("homa_tx_activate made id %d active, tx_num_active %d",
+			   rpc->id, homa->tx_num_active);
+		goto done;
+	}
+	result = false;
+	if (!list_empty(&rpc->tx_inactive_links))
+		goto done;
+	list_for_each_entry(other, &homa->tx_inactive_rpcs,
+			    tx_inactive_links) {
+		if (homa_tx_precedes(rpc, other))
+			break;
+	}
+	list_add_tail(&rpc->tx_inactive_links, &other->tx_inactive_links);
+	tt_record3("homa_tx_activate deferred id %d, length %d, tx_num_active %d",
+		   rpc->id, rpc->msgout.length, homa->tx_num_active);
+
+	/* Room may exist if tx_activate_work hasn't run yet; it will choose
+	 * the best inactive message.
+	 */
+	if (homa->tx_num_active < homa->max_active_sched_tx)
+		queue_work(system_bh_wq, &homa->tx_activate_work);
+
+done:
+	spin_unlock_bh(&homa->tx_lock);
+	return result;
+}
+
+/**
+ * homa_tx_active_cleanup() - Invoked when an outgoing message has been
+ * completely transmitted or its RPC has ended. If the message was active,
+ * it no longer counts against homa->max_active_sched_tx; if it was waiting,
+ * it is removed from homa->tx_inactive_rpcs. It is safe to invoke this
+ * multiple times for the same RPC.
+ * @rpc:     RPC whose outgoing message is finished. The caller must ensure
+ *           that the RPC cannot be freed during this call (e.g., by
+ *           locking it), but need not lock it.
+ */
+void homa_tx_active_cleanup(struct homa_rpc *rpc)
+{
+	struct homa *homa = rpc->hsk->homa;
+
+	if (!READ_ONCE(rpc->msgout.active) &&
+	    list_empty_careful(&rpc->tx_inactive_links))
+		return;
+
+	spin_lock_bh(&homa->tx_lock);
+	list_del_init(&rpc->tx_inactive_links);
+	if (rpc->msgout.active) {
+		WRITE_ONCE(rpc->msgout.active, false);
+		homa->tx_num_active--;
+		tt_record2("homa_tx_active_cleanup released id %d, tx_num_active %d",
+			   rpc->id, homa->tx_num_active);
+		if (!list_empty(&homa->tx_inactive_rpcs))
+			queue_work(system_bh_wq, &homa->tx_activate_work);
+	}
+	spin_unlock_bh(&homa->tx_lock);
+}
+
+/**
+ * homa_tx_activate_worker() - Invoked through the work queue mechanism to make
+ * messages in homa->tx_inactive_rpcs active, while there is room for them,
+ * and start their transmission.
+ * @work:    The tx_activate_work field of a struct homa.
+ */
+void homa_tx_activate_worker(struct work_struct *work)
+{
+	struct homa *homa = container_of(work, struct homa, tx_activate_work);
+	struct homa_rpc *rpc;
+
+	while (1) {
+		spin_lock_bh(&homa->tx_lock);
+		if (list_empty(&homa->tx_inactive_rpcs) ||
+		    homa->tx_num_active >= homa->max_active_sched_tx) {
+			spin_unlock_bh(&homa->tx_lock);
+			break;
+		}
+		rpc = list_first_entry(&homa->tx_inactive_rpcs,
+				       struct homa_rpc, tx_inactive_links);
+		list_del_init(&rpc->tx_inactive_links);
+		WRITE_ONCE(rpc->msgout.active, true);
+		homa->tx_num_active++;
+		tt_record2("homa_tx_activate_worker made id %d active, tx_num_active %d",
+			   rpc->id, homa->tx_num_active);
+
+		/* Being in tx_inactive_rpcs kept the RPC from being freed;
+		 * need a reference to keep it alive once tx_lock is released.
+		 */
+		homa_rpc_hold(rpc);
+		spin_unlock_bh(&homa->tx_lock);
+
+		homa_rpc_lock(rpc);
+		/* If the RPC ended after leaving tx_inactive_rpcs,
+		 * homa_rpc_end may have missed the active flag.
+		 */
+		if (rpc->state == RPC_DEAD)
+			homa_tx_active_cleanup(rpc);
+		else
+			homa_xmit_data(rpc);
+		homa_rpc_unlock(rpc);
+		homa_rpc_put(rpc);
 	}
 }
 

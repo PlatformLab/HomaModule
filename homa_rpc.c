@@ -58,6 +58,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 	IF_NO_STRIP(homa_qdisc_rpc_init(&crpc->qrpc));
 	INIT_LIST_HEAD(&crpc->ready_links);
 	INIT_LIST_HEAD(&crpc->buf_links);
+	INIT_LIST_HEAD(&crpc->tx_inactive_links);
 	INIT_LIST_HEAD(&crpc->dead_links);
 #ifndef __STRIP__ /* See strip.py */
 	INIT_LIST_HEAD(&crpc->grantable_links);
@@ -158,6 +159,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 
 	/* Must be initialized before any errors can occur in this function. */
 	INIT_LIST_HEAD(&srpc->buf_links);
+	INIT_LIST_HEAD(&srpc->tx_inactive_links);
 
 	srpc->hsk = hsk;
 	srpc->bucket = bucket;
@@ -315,6 +317,8 @@ void homa_rpc_end(struct homa_rpc *rpc)
 	if (rpc->msgin.length >= 0)
 		homa_grant_unmanage_rpc(rpc);
 #endif /* See strip.py */
+
+	homa_tx_active_cleanup(rpc);
 
 	/* Unlink from all lists, so no-one will ever find this RPC again. */
 	homa_sock_lock(rpc->hsk);

@@ -105,6 +105,13 @@ struct homa_message_out {
 	 */
 	int next_xmit_offset;
 
+	/**
+	 * @active: True means this message counts against
+	 * homa->max_active_sched_tx. Modify only with homa->tx_lock held;
+	 * access with READ_ONCE and WRITE_ONCE.
+	 */
+	bool active;
+
 #ifndef __STRIP__ /* See strip.py */
 	/**
 	 * @unscheduled: Initial bytes of message that we'll send
@@ -456,6 +463,13 @@ struct homa_rpc {
 	 * list pointing to itself.
 	 */
 	struct list_head buf_links;
+
+	/**
+	 * @tx_inactive_links: Used to link this RPC into
+	 * homa->tx_inactive_rpcs. If the RPC isn't on that list, this is an
+	 * empty list pointing to itself. Synchronized with homa->tx_lock.
+	 */
+	struct list_head tx_inactive_links;
 
 	/**
 	 * @active_links: For linking this object into @hsk->active_rpcs.
