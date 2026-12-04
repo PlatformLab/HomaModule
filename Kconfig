@@ -14,8 +14,7 @@ config HOMA
 	  particularly for workloads containing a mixture of large and small
 	  messages operating at high network utilization. At present, Homa
 	  has been only partially upstreamed; this version provides bare-bones
-	  functionality but is not performant. Homa packets are carried in
-	  UDP datagrams on port 5001. For more information see the
+	  functionality but is not performant. For more information see the
 	  homa(7) man page or checkout the Homa Wiki at
 	  https://homa-transport.atlassian.net/wiki/spaces/HOMA/overview.
 

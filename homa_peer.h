@@ -294,7 +294,7 @@ struct homa_route {
 
 	/**
 	 * @flow: Contains parameters used to generate @dst; must be
-	 * retained and passed to homa_udp_xmit.
+	 * retained and passed to homa_*xmit.
 	 */
 	struct flowi flow;
 

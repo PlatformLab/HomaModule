@@ -1136,6 +1136,32 @@ TEST_F(homa_outgoing, homa_resend_data__basics)
 	IF_NO_STRIP(EXPECT_EQ(3, homa_metrics_per_cpu()->resent_packets));
 	homa_rpc_unlock(crpc);
 }
+TEST_F(homa_outgoing, homa_resend_data__single_segment_per_packet)
+{
+	struct homa_rpc *crpc;
+
+	/* Allow multiple segments per GSO packet, so that without
+	 * homa_resend_data's pkt_end clamp this resend would be
+	 * coalesced into one skb and only the first segment's header
+	 * would carry an accurate retransmit flag.
+	 */
+	mock_devices[0].gso_max_segs = 10;
+	mock_devices[0].gso_max_size = 100000;
+	self->homa.max_gso_size = 100000;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 16000, 1000);
+	crpc->msgout.next_xmit_offset = crpc->msgout.length;
+	unit_log_clear();
+
+	homa_rpc_lock(crpc);
+	EXPECT_EQ(0, -homa_resend_data(crpc, 7000, 9800));
+	EXPECT_STREQ("xmit DATA retrans 1400@7000; "
+		     "xmit DATA retrans 1400@8400", unit_log_get());
+	IF_NO_STRIP(EXPECT_EQ(2, homa_metrics_per_cpu()->resent_packets));
+	homa_rpc_unlock(crpc);
+}
 #ifndef __STRIP__ /* See strip.py */
 TEST_F(homa_outgoing, homa_resend_data__error)
 {

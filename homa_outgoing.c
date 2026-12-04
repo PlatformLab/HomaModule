@@ -193,7 +193,7 @@ struct sk_buff *__homa_skb_alloc(int length)
 		/* The transport header refers to the UDP header, which will
 		 * be added just before the Homa header.
 		 */
-		skb_set_transport_header(skb, -(int)sizeof(struct udphdr));
+		homa_skb_reserve_tunnel_header(skb);
 	}
 	INC_METRIC(skb_allocs, 1);
 	INC_METRIC(skb_alloc_cycles, homa_clock() - start);
@@ -666,7 +666,13 @@ int homa_resend_data(struct homa_rpc *rpc, int start, int end)
 	int err = 0;
 
 	for (offset = start; offset < end; offset = pkt_end) {
-		pkt_end = end;
+		/* Force a single segment per retransmitted packet so that
+		 * every resent segment gets its own header, with an
+		 * accurate retransmit flag and ack (see homa_tx_skb_alloc,
+		 * which only populates those fields for the first segment
+		 * of a GSO packet).
+		 */
+		pkt_end = min_t(u32, end, offset + rpc->msgout.max_seg_data);
 		err = homa_tx_skb_send(rpc, offset, &pkt_end);
 		if (err != 0)
 			break;
@@ -681,7 +687,7 @@ int homa_resend_data(struct homa_rpc *rpc, int start, int end)
  * homa_rpc_tx_end() - Return the offset of the first byte in an
  * RPC's outgoing message that has not (with high probability) been
  * passed to the NIC (i.e. offsets beyond this point have not been
- * passed to homa_udp_xmit or are deferred in homa_qdisc).
+ * passed to homa_*xmit or are deferred in homa_qdisc).
  * @rpc:    RPC to check
  * Return:  See above. If the message has been fully transmitted then
  *          rpc->msgout.length is returned.

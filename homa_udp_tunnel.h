@@ -17,30 +17,18 @@
  */
 #define HOMA_UDP_PORT 5001
 
+/**
+ * define TRANSPORT_PROTOCOL - IP protocol number used on the wire for
+ * packets carrying Homa messages (Homa packets are encapsulated in UDP).
+ */
+#define TRANSPORT_PROTOCOL IPPROTO_UDP
+
 void     homa_udp_encap_err_rcv(struct sock *sk, struct sk_buff *skb, int err,
 				__be16 udp_port, u32 info, u8 *payload);
 void     homa_udp_destroy(struct homa_net *hnet);
 int      homa_udp_init(struct homa_net *hnet, struct net *net);
 void     homa_udp_xmit(struct sk_buff *skb, struct homa_net *hnet,
 		       struct dst_entry *dst, struct flowi *flow, u8 tos);
-
-/**
- * homa_encap_flow_init() - Fill in the protocol and ports of a flow that
- * will be used to look up a route for Homa packets.
- * @flow:    Flow to fill in; its other fields are not modified.
- * @ipv6:    True means @flow is an IPv6 flow, false means IPv4.
- */
-static inline void homa_encap_flow_init(struct flowi *flow, bool ipv6)
-{
-	flow->flowi_proto = IPPROTO_UDP;
-	if (ipv6) {
-		flow->u.ip6.fl6_sport = htons(HOMA_UDP_PORT);
-		flow->u.ip6.fl6_dport = htons(HOMA_UDP_PORT);
-	} else {
-		flow->u.ip4.fl4_sport = htons(HOMA_UDP_PORT);
-		flow->u.ip4.fl4_dport = htons(HOMA_UDP_PORT);
-	}
-}
 
 /**
  * homa_encap_is_homa() - Return true if a packet is a Homa packet.
@@ -58,6 +46,17 @@ static inline bool homa_encap_is_homa(struct sk_buff *skb, int ip_protocol)
 	uh = skb_header_pointer(skb, skb_transport_offset(skb), sizeof(_uh),
 				&_uh);
 	return uh && uh->dest == htons(HOMA_UDP_PORT);
+}
+
+/**
+ * homa_skb_reserve_tunnel_header() - Configure a newly allocated sk_buff
+ * so that its transport header refers to where the UDP header will go,
+ * immediately before the Homa header.
+ * @skb:     Newly allocated sk_buff, with no headers set up yet.
+ */
+static inline void homa_skb_reserve_tunnel_header(struct sk_buff *skb)
+{
+	skb_set_transport_header(skb, -(int)sizeof(struct udphdr));
 }
 
 /**

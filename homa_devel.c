@@ -147,7 +147,7 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 
 	hdr_offset = (u8 *)homa_header(skb) - skb->data;
 	skb_copy_bits(skb, hdr_offset, &header,
-		      min_t(int, sizeof(header), skb->len - hdr_offset));
+		      min(sizeof(header), skb->len - hdr_offset));
 	common = (struct homa_common_hdr *)header;
 	saddr = skb_canonical_ipv6_saddr(skb);
 	used = homa_snprintf(buffer, buf_len, used,
@@ -313,7 +313,7 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 	common = (struct homa_common_hdr *)header;
 	hdr_offset = (u8 *)homa_header(skb) - skb->data;
 	skb_copy_bits(skb, hdr_offset, header,
-		      min_t(int, HOMA_MAX_HEADER, skb->len - hdr_offset));
+		      min(HOMA_MAX_HEADER, skb->len - hdr_offset));
 	switch (common->type) {
 	case DATA: {
 		struct homa_data_hdr *h = (struct homa_data_hdr *)header;

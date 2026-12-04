@@ -1524,7 +1524,7 @@ void homa_unhash(struct sock *sk)
 /**
  * homa_softirq() - This function is invoked at SoftIRQ level to handle
  * incoming packets.
- * @sk:    Not used.
+ * @sk:    Socket that received @skb; not used.
  * @skb:   The incoming packet. It may have a frag_list of additional
  *         packets.
  * Return: Always 0

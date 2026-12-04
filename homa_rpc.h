@@ -80,7 +80,7 @@ struct homa_message_out {
 
 	/**
 	 * @next_xmit_offset: All bytes in the message, up to but not
-	 * including this one, have been passed to homa_udp_xmit at least
+	 * including this one, have been passed to homa_*xmit at least
 	 * once.
 	 */
 	int next_xmit_offset;

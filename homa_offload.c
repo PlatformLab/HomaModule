@@ -446,7 +446,7 @@ void homa_gro_gen3(struct homa *homa, struct sk_buff *skb)
  * homa_gro_complete() - This function is invoked just before a packet that
  * was held for GRO processing is passed up the network stack, in case the
  * protocol needs to do some cleanup on the merged packet.
- * @sk:      Not used.
+ * @sk:      Socket that received @skb; not used.
  * @skb:     The packet for which GRO processing is now finished.
  * @nhoff:   Offset within the packet of the Homa header (not used).
  *

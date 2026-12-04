@@ -14,12 +14,6 @@ Notes for Homa implementation in Linux:
   Homa: is it possible to trigger everything from callbacks without a
   thread?
 
-* When a GSO packet is retransmitted, only the first segment has the
-  retransmit flag set (and only the first segment carries an ack); the
-  other segments use the headers created by homa_tx_copy_from_user.
-  Should retransmissions be sent without GSO, so that every segment is
-  marked?
-
 * Homa's bipartite matching algorithm is failing under very high loads
   in large clusters where there are large backlogs of messages waiting to
   be sent:

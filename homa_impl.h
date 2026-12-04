@@ -944,10 +944,10 @@ static inline int homa_high_priority(struct homa *homa)
  * Locks and Packet Transmission:
  *
  * Homa must not hold locks while transmitting packets (e.g. by calling
- * homa_udp_xmit). This is because homa_qdisc could be invoked
+ * homa_*xmit). This is because homa_qdisc could be invoked
  * during the transmission process, and it may need to acquire locks under
  * some conditions (such as an RPC lock). Homa_qdisc is invoked with the
- * qdisc lock held, so invoking homa_udp_xmit with a lock held can result
+ * qdisc lock held, so invoking homa_*xmit with a lock held can result
  * in AB-BA deadlocks.
  */
 
