@@ -10290,6 +10290,137 @@ class AnalyzeQdelay:
         plt.savefig("%s/qdelay_tx.pdf" % (options.plot), bbox_inches='tight')
 
 #------------------------------------------------
+# Analyzer: recvdelay
+#------------------------------------------------
+class AnalyzeRecvdelay:
+    """
+    Print information about how long it takes from when homa_recvmsg is
+    called until it returns. The information is separated by node and
+    by requests vs. responses. If the --plot option is specified then
+    a CDF of the aggregated delays across all nodes is generated in
+    the file recvdelay.pdf.
+    """
+
+    def __init__(self, dispatcher: Dispatcher) -> None:
+
+        # Node -> dictionary: core -> most recent time when homa_recvmsg
+        # was invoked on that core (nonexistent if homa_recvmsg returned
+        # since the last invocation)
+        self.node_core_start = defaultdict(lambda: defaultdict())
+
+        # Node -> list of elapsed times spent in homa_recvmsg calls on that
+        # node when the result was a request message.
+        self.node_request_times = defaultdict(list)
+
+        # Node -> list of elapsed times spent in homa_recvmsg calls on that
+        # node when the result was a response message.
+        self.node_response_times = defaultdict(list)
+        return
+
+
+    def tt_recvmsg_start(self, trace: dict[str, Any], t: float, core: int,
+            port: int, pid: int):
+        self.node_core_start[trace['node']][core] = t
+
+    def tt_recvmsg_done(self, trace: dict[str, Any], t: float, core: int,
+            id: int, status: int) -> None:
+        start = self.node_core_start[trace['node']].get(core, None)
+        if start != None:
+            elapsed = t - start
+            if id & 1:
+                self.node_response_times[trace['node']].append(elapsed)
+            else:
+                self.node_request_times[trace['node']].append(elapsed)
+            del self.node_core_start[trace['node']][core]
+
+    def plot_delays(self, request_delays: list[float],
+            response_delays: list[float], file: str) -> None:
+        """
+        Generate a reverse CDF plot of recvmsg delays.
+        request_delays:    Sorted list of delays for calls that returned
+                           a request.
+        response_delays:   Sorted list of delays for calls that returned
+                           a response.
+        file:              Store the PDF here
+        """
+
+        fig, ax = plt.subplots(figsize=[8, 4])
+        ax.set_xlabel('homa_recvmsg Delay (μsecs)')
+        ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: '%g' % (x)))
+        ax.set_yscale("log")
+        ax.set_ylim(1e-4, 1.0)
+        ax.set_ylabel('Cumulative Fraction')
+        ax.tick_params(top=True, which="both", direction="in", length=5)
+        ax.grid(which="major", axis="y")
+        ax.grid(which="major", axis="x")
+        for delays, label, color in [
+                [request_delays, 'Requests', color_blue],
+                [response_delays, 'Responses', color_red]]:
+            if delays:
+                n = len(delays)
+                y = [(n - j) / n for j in range(n)]
+                ax.plot(delays, y, color=color, label=label)
+        ax.legend()
+        plt.tight_layout()
+        plt.savefig(file, bbox_inches='tight')
+
+    def output(self) -> None:
+        global options
+        print('\n-------------------')
+        print('Analyzer: recvdelay')
+        print('-------------------\n')
+
+        # Sort the data and generate aggregated lists for all nodes.
+        nodes = get_sorted_nodes()
+        all_request_times = []
+        all_response_times = []
+        for node in nodes:
+            self.node_request_times[node].sort()
+            self.node_response_times[node].sort()
+            all_request_times += self.node_request_times[node]
+            all_response_times += self.node_response_times[node]
+        all_request_times.sort()
+        all_response_times.sort()
+
+        if options.plot:
+            self.plot_delays(all_request_times, all_response_times,
+                    '%s/recvdelay.pdf' % (options.plot))
+            print('See %s/recvdelay.pdf for a CDF of the elapsed time spent '
+                    'in homa_recvmsg.\n' % (options.plot))
+
+        print('Statistics about elapsed time spent in homa_recvmsg (μsecs):')
+        print('Node:      Name of node.')
+        print('ReqCt:     Total number of requests returned by homa_recvmsg.')
+        print('ReqP10:    10th percentile of elapsed times '
+                'when a request was returned.')
+        print('ReqP50:    50th percentile of elapsed times '
+                'when a request was returned.')
+        print('ReqP90:    90th percentile of elapsed times '
+                'when a request was returned.')
+        print('RespCt:    Total number of responses returned by homa_recvmsg.')
+        print('RespP10:   10th percentile of elapsed times '
+                'when a response was returned.')
+        print('RespP50:   50th percentile of elapsed times '
+                'when a response was returned.')
+        print('RespP90:   90th percentile of elapsed times '
+                'when a response was returned.')
+        print('')
+        print('Node        ReqCt ReqP10 ReqP50 ReqP90 RespCt RespP10 RespP50 '
+                'RespP90')
+        for node, req, resp in ([[node, self.node_request_times[node],
+                self.node_response_times[node]] for node in nodes] +
+                [['Total', all_request_times, all_response_times]]):
+            print(' %-10s %5d %6s %6s %6s %6d %7s %7s %7s' % (node, len(req),
+                    print_pctl(req, 100, '%.1f'),
+                    print_pctl(req, 500, '%.1f'),
+                    print_pctl(req, 900, '%.1f'),
+                    len(resp),
+                    print_pctl(resp, 100, '%.1f'),
+                    print_pctl(resp, 500, '%.1f'),
+                    print_pctl(resp, 900, '%.1f')))
+
+#------------------------------------------------
 # Analyzer: rpcs
 #------------------------------------------------
 class AnalyzeRpcs:
