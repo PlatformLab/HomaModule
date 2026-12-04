@@ -647,7 +647,7 @@ int __init homa_load(void)
 	init_qdisc = true;
 #endif /* See strip.py */
 
-	timer_kthread = kthread_run(homa_timer_main, homa, "homa_timer");
+	timer_kthread = kthread_create(homa_timer_main, homa, "homa_timer");
 	if (IS_ERR(timer_kthread)) {
 		status = PTR_ERR(timer_kthread);
 		pr_err("couldn't create Homa timer thread: error %d\n",
@@ -662,6 +662,7 @@ int __init homa_load(void)
 #ifndef __UPSTREAM__ /* See strip.py */
 	tt_set_temp(homa->temp);
 #endif /* See strip.py */
+	wake_up_process(timer_kthread);
 
 	return 0;
 
