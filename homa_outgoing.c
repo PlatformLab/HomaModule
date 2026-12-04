@@ -8,10 +8,10 @@
 #include "homa_peer.h"
 #include "homa_rpc.h"
 #include "homa_tx_pool.h"
+#include "homa_udp_tunnel.h"
 #include "homa_wire.h"
 
 #ifndef __STRIP__ /* See strip.py */
-#include "homa_hijack.h"
 #include "homa_qdisc.h"
 #endif /* See strip.py */
 
@@ -30,6 +30,7 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 {
 	struct dst_entry *dst;
 	u64 max_segs;
+	int hdr_len;
 	int err = 0;
 	int mtu;
 
@@ -48,18 +49,16 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 	rcu_read_lock();
 	dst = rcu_dereference(rpc->route->dst);
 	mtu = dst_mtu(dst);
-	rpc->msgout.max_seg_data = mtu - rpc->hsk->ip_header_length -
-				   sizeof(struct homa_data_hdr);
+	hdr_len = homa_ip_udp_hdr_len(dst);
+	rpc->msgout.max_seg_data = mtu - hdr_len - sizeof(struct homa_data_hdr);
 	if (rpc->msgout.max_seg_data < HOMA_MIN_SEG_DATA) {
 		err = -EHOSTUNREACH;
 		rpc->hsk->error_msg = "route has MTU too small for Homa";
 		goto done;
 	}
 	max_segs = min_t(u32, rpc->hsk->homa->max_gso_size,
-			 dst->dev->gso_max_size) -
-		   (sizeof(struct homa_data_hdr) + HOMA_SKB_EXTRA);
-	do_div(max_segs, rpc->msgout.max_seg_data +
-			 sizeof(struct homa_seg_hdr));
+			 dst->dev->gso_max_size) - hdr_len;
+	do_div(max_segs, mtu - hdr_len);
 	if (max_segs > dst->dev->gso_max_segs)
 		max_segs = dst->dev->gso_max_segs;
 	if (max_segs < 1)
@@ -88,16 +87,17 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 	__must_hold(rpc->bucket->lock)
 {
 	struct homa_frag_filler filler;
+	struct homa_data_hdr h;
 	int err, hdr_space;
 	u64 num_segs;
 	int offset;
 
 	/* Allocate kernel memory to hold the message data (note that we
-	 * need to allocate extra space for homa_seg_hdrs).
+	 * need to allocate extra space for a homa_data_hdr in each segment).
 	 */
 	num_segs = rpc->msgout.length + rpc->msgout.max_seg_data - 1;
 	do_div(num_segs, rpc->msgout.max_seg_data);
-	hdr_space = num_segs * sizeof(struct homa_seg_hdr);
+	hdr_space = num_segs * sizeof(struct homa_data_hdr);
 	rpc->msgout.frags = &rpc->msgout.frag;
 	rpc->msgout.num_frags = 1;
 	err = homa_tx_pool_alloc(rpc->hsk->homa, rpc->msgout.length + hdr_space,
@@ -108,8 +108,17 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 	refcount_add(rpc->msgout.frag_bytes, &rpc->hsk->sock.sk_wmem_alloc);
 
 	/* Copy the data in from user space, preceding each segment of data
-	 * with its homa_seg_hdr.
+	 * with its homa_data_hdr. homa_tx_skb_alloc uses these headers for
+	 * all but the first segment of each packet; they are never modified
+	 * after this, since packets in flight may refer to them.
 	 */
+	memset(&h, 0, sizeof(h));
+	h.common.sport = htons(rpc->hsk->port);
+	h.common.dport = htons(rpc->dport);
+	h.common.type = DATA;
+	h.common.sender_id = cpu_to_be64(rpc->id);
+	h.msg_length = htonl(rpc->msgout.length);
+	IF_NO_STRIP(h.cutoff_version = rpc->route->peer->cutoff_version);
 	homa_rpc_unlock(rpc);
 #ifndef __STRIP__ /* See strip.py */
 	tt_record3("starting copy from user space for id %d, length %d, unscheduled %d",
@@ -124,10 +133,9 @@ int homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 	while (offset < rpc->msgout.length) {
 		int seg_size = min(rpc->msgout.length - offset,
 				   rpc->msgout.max_seg_data);
-		struct homa_seg_hdr seg_hdr;
 
-		seg_hdr.offset = htonl(offset);
-		err = homa_copy_to_frags(&filler, &seg_hdr, sizeof(seg_hdr));
+		h.offset = htonl(offset);
+		err = homa_copy_to_frags(&filler, &h, sizeof(h));
 		if (unlikely(err != 0))
 			goto done;
 		err = homa_copy_iter_to_frags(&filler, iter, seg_size);
@@ -168,8 +176,8 @@ done:
  *                Ethernet headers, as well as for the homa_skb_info.
  * Return:        New sk_buff, or NULL if there was insufficient memory.
  *                The sk_buff will be configured so that the next
- *                skb_put will be for the transport (Homa) header. The
- *                homa_skb_info is not initialized.
+ *                skb_put will be for the Homa header. The homa_skb_info
+ *                is not initialized.
  */
 struct sk_buff *__homa_skb_alloc(int length)
 {
@@ -181,7 +189,11 @@ struct sk_buff *__homa_skb_alloc(int length)
 			GFP_ATOMIC);
 	if (likely(skb)) {
 		skb_reserve(skb, HOMA_SKB_EXTRA);
-		skb_reset_transport_header(skb);
+
+		/* The transport header refers to the UDP header, which will
+		 * be added just before the Homa header.
+		 */
+		homa_skb_reserve_tunnel_header(skb);
 	}
 	INC_METRIC(skb_allocs, 1);
 	INC_METRIC(skb_alloc_cycles, homa_clock() - start);
@@ -220,16 +232,16 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 		*end = rpc->msgout.length;
 
 	/* Find the location within rpc->msgin.frags of the data for the
-	 * first segment to output (skipping its homa_seg_hdr, since that
-	 * will be in the linear part of the skb). Also, round offset down
-	 * to the start of its segment.
+	 * first segment to output (skipping its homa_data_hdr, since a new
+	 * one will be created in the linear part of the skb). Also, round
+	 * offset down to the start of its segment.
 	 */
 	seg_index = offset;
 	rem = do_div(seg_index, rpc->msgout.max_seg_data);
 	offset -= rem;
 	bytes_to_skip = seg_index * (rpc->msgout.max_seg_data +
-				     sizeof(struct homa_seg_hdr)) +
-			sizeof(struct homa_seg_hdr);
+				     sizeof(struct homa_data_hdr)) +
+			sizeof(struct homa_data_hdr);
 	for (msg_frags_left = rpc->msgout.num_frags,
 	     msg_frag = rpc->msgout.frags; ; msg_frags_left--, msg_frag++) {
 		if (bytes_to_skip < skb_frag_size(msg_frag))
@@ -245,33 +257,33 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	if (num_segs > rpc->msgout.max_gso_segs)
 		num_segs = rpc->msgout.max_gso_segs;
 	bytes_left = num_segs * (rpc->msgout.max_seg_data +
-				 sizeof(struct homa_seg_hdr)) -
-		     sizeof(struct homa_seg_hdr);
+				 sizeof(struct homa_data_hdr)) -
+		     sizeof(struct homa_data_hdr);
 
 	skb = __homa_skb_alloc(sizeof(struct homa_data_hdr));
 	if (unlikely(!skb))
 		return ERR_PTR(-ENOMEM);
 	skb->ooo_okay = 1;
+	skb->priority = READ_ONCE(hsk->sock.sk_priority);
+	skb->mark = READ_ONCE(hsk->sock.sk_mark);
 	shinfo = skb_shinfo(skb);
 
-	/* Fill in the Homa header (which will be replicated in every
-	 * segment by GSO). The header in the linear portion contains the
-	 * homa_seg_hdr for the first fragment.
+	/* Fill in the Homa header for the first segment. The headers for
+	 * the other segments are in rpc->msgout.frags; only this one
+	 * contains an ack and (if needed) the retransmit flag.
 	 */
 	h = (struct homa_data_hdr *)skb_put(skb, sizeof(struct homa_data_hdr));
 	memset(h, 0, sizeof(*h));
 	h->common.sport = htons(hsk->port);
 	h->common.dport = htons(rpc->dport);
 	h->common.type = DATA;
-	homa_set_doff(skb, sizeof(struct homa_data_hdr) -
-			   sizeof(struct homa_seg_hdr));
 	h->common.sender_id = cpu_to_be64(rpc->id);
 	h->msg_length = htonl(rpc->msgout.length);
 	homa_peer_get_acks(rpc->route->peer, 1, &h->ack);
 	IF_NO_STRIP(h->cutoff_version = rpc->route->peer->cutoff_version);
 	if (offset < rpc->msgout.next_xmit_offset)
 		h->retransmit = 1;
-	h->seg.offset = htonl(offset);
+	h->offset = htonl(offset);
 
 	/* Virtually copy data from rpc->msgout.frags to the skb; each
 	 * iteration of the following loop copies one frag.
@@ -310,7 +322,7 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 		 */
 		while (bytes_left > 0) {
 			bytes_left -= rpc->msgout.max_seg_data +
-				      sizeof(struct homa_seg_hdr);
+				      sizeof(struct homa_data_hdr);
 			num_segs--;
 		}
 		if (num_segs == 0) {
@@ -337,10 +349,8 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	if (num_segs > 1) {
 		shinfo->gso_segs = num_segs;
 		shinfo->gso_size = rpc->msgout.max_seg_data +
-				   sizeof(struct homa_seg_hdr);
-		shinfo->gso_type = (hsk->inet.sk.sk_family ==
-				    AF_INET6) ? SKB_GSO_TCPV6 :
-				    SKB_GSO_TCPV4;
+				   sizeof(struct homa_data_hdr);
+		shinfo->gso_type = SKB_GSO_UDP_L4;
 	}
 
 	/* Initialize homa_skb_info for the packet. */
@@ -375,6 +385,7 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 {
 	struct homa_route *route;
 	struct sk_buff *skb;
+	u8 tos = 0;
 	int err;
 
 	IF_NO_STRIP(int priority);
@@ -395,11 +406,10 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 		priority = rpc->msgout.retrans_priority;
 	} else
 		priority = rpc->msgout.priority;
-	priority = rpc->hsk->homa->priority_map[priority];
 #endif /* See strip.py */
 #ifndef __UPSTREAM__ /* See strip.py */
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
-	skb_offset = ntohl(h->seg.offset);
+	h = (struct homa_data_hdr *)homa_header(skb);
+	skb_offset = ntohl(h->offset);
 	data_bytes = homa_get_skb_info(skb)->data_bytes;
 	queue = skb->queue_mapping;
 #endif /* See strip.py */
@@ -427,21 +437,17 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	INC_METRIC(packets_sent[0], 1);
 	INC_METRIC(priority_bytes[priority], skb->len);
 	INC_METRIC(priority_packets[priority], 1);
-	tt_record4("calling ip*_xmit: peer 0x%x, id %d, offset %d, length %d",
+	tt_record4("calling homa_udp_xmit: peer 0x%x, id %d, offset %d, length %d",
 		   tt_addr(route->peer->addr), rpc->id, skb_offset,
 		   data_bytes);
-#ifndef __STRIP__ /* See strip.py */
-	err = homa_route_xmit(skb, rpc->hsk, route, priority);
-	if (err)
-		INC_METRIC(data_xmit_errors, 1);
-#else /* See strip.py */
-	err = homa_route_xmit(skb, rpc->hsk, route, 0);
-#endif /* See strip.py */
+	IF_NO_STRIP(tos = rpc->hsk->homa->priority_map[priority] << 5);
+	homa_udp_xmit(skb, rpc->hsk->hnet, homa_route_dst(route),
+		      homa_route_flow(route), tos);
 	homa_route_release(route);
 	homa_rpc_lock(rpc);
 	tt_record4("Finished queueing packet: rpc id %llu, offset %d, len %d, qid %d",
 		   rpc->id, skb_offset, data_bytes, queue);
-	return err;
+	return 0;
 }
 
 /**
@@ -507,7 +513,7 @@ int __homa_xmit_control(void *contents, size_t length, struct homa_route *route,
 	struct homa_common_hdr *h;
 	struct sk_buff *skb;
 	int extra_bytes;
-	int err;
+	u8 tos = 0;
 
 	IF_NO_STRIP(int priority);
 
@@ -527,18 +533,15 @@ int __homa_xmit_control(void *contents, size_t length, struct homa_route *route,
 	priority = hsk->homa->num_priorities - 1;
 #endif /* See strip.py */
 	skb->ooo_okay = 1;
-	homa_set_doff(skb, 20);
+	skb->priority = READ_ONCE(hsk->sock.sk_priority);
+	skb->mark = READ_ONCE(hsk->sock.sk_mark);
 	INC_METRIC(packets_sent[h->type - DATA], 1);
 	INC_METRIC(priority_bytes[priority], skb->len);
 	INC_METRIC(priority_packets[priority], 1);
-#ifndef __STRIP__ /* See strip.py */
-	err = homa_route_xmit(skb, hsk, route, priority);
-	if (unlikely(err != 0))
-		INC_METRIC(control_xmit_errors, 1);
-#else /* See strip.py */
-	err = homa_route_xmit(skb, hsk, route, 0);
-#endif /* See strip.py */
-	return err;
+	IF_NO_STRIP(tos = hsk->homa->priority_map[priority] << 5);
+	homa_udp_xmit(skb, hsk->hnet, homa_route_dst(route),
+		      homa_route_flow(route), tos);
+	return 0;
 }
 
 /**
@@ -549,7 +552,7 @@ int __homa_xmit_control(void *contents, size_t length, struct homa_route *route,
  */
 void homa_xmit_unknown(struct sk_buff *skb, struct homa_sock *hsk)
 {
-	struct homa_common_hdr *h = (struct homa_common_hdr *)skb->data;
+	struct homa_common_hdr *h = homa_header(skb);
 	struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
 	struct homa_rpc_unknown_hdr unknown;
 	struct homa_route *route;
@@ -663,7 +666,13 @@ int homa_resend_data(struct homa_rpc *rpc, int start, int end)
 	int err = 0;
 
 	for (offset = start; offset < end; offset = pkt_end) {
-		pkt_end = end;
+		/* Force a single segment per retransmitted packet so that
+		 * every resent segment gets its own header, with an
+		 * accurate retransmit flag and ack (see homa_tx_skb_alloc,
+		 * which only populates those fields for the first segment
+		 * of a GSO packet).
+		 */
+		pkt_end = min_t(u32, end, offset + rpc->msgout.max_seg_data);
 		err = homa_tx_skb_send(rpc, offset, &pkt_end);
 		if (err != 0)
 			break;
@@ -678,7 +687,7 @@ int homa_resend_data(struct homa_rpc *rpc, int start, int end)
  * homa_rpc_tx_end() - Return the offset of the first byte in an
  * RPC's outgoing message that has not (with high probability) been
  * passed to the NIC (i.e. offsets beyond this point have not been
- * passed to ip*xmit or are deferred in homa_qdisc).
+ * passed to homa_*xmit or are deferred in homa_qdisc).
  * @rpc:    RPC to check
  * Return:  See above. If the message has been fully transmitted then
  *          rpc->msgout.length is returned.

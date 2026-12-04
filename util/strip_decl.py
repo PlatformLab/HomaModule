@@ -77,8 +77,6 @@ symbols = [
     ['plumbing',
         'int      homa_bind(',
         'void     homa_close(',
-        'int      homa_err_handler_v4(',
-        'int      homa_err_handler_v6(',
         'int      homa_getsockopt(',
         'int      homa_hash(',
         'enum hrtimer_restart homa_hrtimer(',

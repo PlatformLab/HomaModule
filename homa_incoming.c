@@ -207,9 +207,9 @@ void homa_request_retrans(struct homa_rpc *rpc)
 enum skb_drop_reason homa_add_packet(struct homa_rpc *rpc, struct sk_buff *skb)
 	__must_hold(rpc->bucket->lock)
 {
-	struct homa_data_hdr *h = (struct homa_data_hdr *)skb->data;
+	struct homa_data_hdr *h = (struct homa_data_hdr *)homa_header(skb);
 	struct homa_gap *gap, *dummy, *gap2;
-	u32 start = ntohl(h->seg.offset);
+	u32 start = ntohl(h->offset);
 	u32 length = homa_data_len(skb);
 	enum skb_drop_reason reason = 0;
 	u32 end = start + length;
@@ -410,9 +410,9 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 		/* Each iteration of this loop copies out one skb. */
 		for (i = 0; i < n; i++) {
 			struct homa_data_hdr *h = (struct homa_data_hdr *)
-					skbs[i]->data;
+					homa_header(skbs[i]);
 			int pkt_length = homa_data_len(skbs[i]);
-			u32 offset = ntohl(h->seg.offset);
+			u32 offset = ntohl(h->offset);
 			int buf_bytes, chunk_size;
 			struct iov_iter iter;
 			int copied = 0;
@@ -449,8 +449,9 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 				if (error)
 					goto free_skbs;
 				error = skb_copy_datagram_iter(skbs[i],
-							       sizeof(*h) +
-							       copied,  &iter,
+							       (u8 *)(h + 1) -
+							       skbs[i]->data +
+							       copied, &iter,
 							       chunk_size);
 				if (error)
 					goto free_skbs;
@@ -501,7 +502,7 @@ free_skbs:
 void homa_dispatch_pkts(struct sk_buff *skb)
 {
 	const struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
-	struct homa_common_hdr *h = (struct homa_common_hdr *)skb->data;
+	struct homa_common_hdr *h = homa_header(skb);
 	u64 id = homa_local_id(h->sender_id);
 	int dport = ntohs(h->dport);
 	struct homa_rpc *rpc = NULL;
@@ -533,7 +534,7 @@ void homa_dispatch_pkts(struct sk_buff *skb)
 
 	/* Each iteration through the following loop processes one packet. */
 	for (; skb; skb = next) {
-		h = (struct homa_common_hdr *)skb->data;
+		h = homa_header(skb);
 		next = skb->next;
 
 		/* Relinquish the RPC lock temporarily if it's needed
@@ -722,13 +723,13 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
 	enum skb_drop_reason drop_reason = SKB_DROP_REASON_NOT_SPECIFIED;
-	struct homa_data_hdr *h = (struct homa_data_hdr *)skb->data;
+	struct homa_data_hdr *h = (struct homa_data_hdr *)homa_header(skb);
 
 	IF_NO_STRIP(struct homa *homa = rpc->hsk->homa);
 
 	tt_record4("incoming data packet, id %d, peer 0x%x, offset %d/%d",
 		   homa_local_id(h->common.sender_id),
-		   tt_addr(rpc->route->peer->addr), ntohl(h->seg.offset),
+		   tt_addr(rpc->route->peer->addr), ntohl(h->offset),
 		   ntohl(h->msg_length));
 
 	if (rpc->state != RPC_INCOMING && homa_is_client(rpc->id)) {
@@ -761,11 +762,11 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 		 */
 #ifndef __STRIP__ /* See strip.py */
 		tt_record4("Dropping packet because no buffer space available: id %d, offset %d, length %d, old incoming %d",
-			   rpc->id, ntohl(h->seg.offset), homa_data_len(skb),
+			   rpc->id, ntohl(h->offset), homa_data_len(skb),
 			   rpc->msgin.granted);
 #else /* See strip.py */
 		tt_record3("Dropping packet because no buffer space available: id %d, offset %d, length %d",
-			   rpc->id, ntohl(h->seg.offset), homa_data_len(skb));
+			   rpc->id, ntohl(h->offset), homa_data_len(skb));
 #endif /* See strip.py */
 		INC_METRIC(dropped_data_no_bufs, homa_data_len(skb));
 		drop_reason = SKB_DROP_REASON_NOMEM;
@@ -833,7 +834,7 @@ handle_ack:
 void homa_grant_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
-	struct homa_grant_hdr *h = (struct homa_grant_hdr *)skb->data;
+	struct homa_grant_hdr *h = (struct homa_grant_hdr *)homa_header(skb);
 	u32 new_offset = ntohl(h->offset);
 
 	tt_record4("processing grant for id %llu, offset %d, priority %d, increment %d",
@@ -863,7 +864,7 @@ void homa_resend_pkt(struct sk_buff *skb, struct homa_rpc *rpc,
 		     struct homa_sock *hsk)
 	__must_hold(rpc->bucket->lock)
 {
-	struct homa_resend_hdr *h = (struct homa_resend_hdr *)skb->data;
+	struct homa_resend_hdr *h = (struct homa_resend_hdr *)homa_header(skb);
 	int offset = ntohl(h->offset);
 	int length = ntohl(h->length);
 	int end = offset + length;
@@ -1022,7 +1023,8 @@ done:
  */
 void homa_cutoffs_pkt(struct sk_buff *skb, struct homa_sock *hsk)
 {
-	struct homa_cutoffs_hdr *h = (struct homa_cutoffs_hdr *)skb->data;
+	struct homa_cutoffs_hdr *h = (struct homa_cutoffs_hdr *)
+				     homa_header(skb);
 	const struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
 	struct homa_route *route;
 	int i;
@@ -1053,7 +1055,7 @@ void homa_need_ack_pkt(struct sk_buff *skb, struct homa_sock *hsk,
 		       struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
-	struct homa_common_hdr *h = (struct homa_common_hdr *)skb->data;
+	struct homa_common_hdr *h = homa_header(skb);
 	const struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
 	u64 id = homa_local_id(h->sender_id);
 	struct homa_route *route;
@@ -1114,7 +1116,7 @@ void homa_ack_pkt(struct sk_buff *skb, struct homa_sock *hsk,
 	__must_hold(rpc->bucket->lock)
 {
 	const struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
-	struct homa_ack_hdr *h = (struct homa_ack_hdr *)skb->data;
+	struct homa_ack_hdr *h = (struct homa_ack_hdr *)homa_header(skb);
 	int count;
 
 	if (rpc) {
@@ -1143,7 +1145,8 @@ void homa_ack_pkt(struct sk_buff *skb, struct homa_sock *hsk,
 void homa_start_msg_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
-	struct homa_start_msg_hdr *h = (struct homa_start_msg_hdr *)skb->data;
+	struct homa_start_msg_hdr *h = (struct homa_start_msg_hdr *)
+				       homa_header(skb);
 
 	tt_record2("processing START_MSG for id %d, msg_length %d",
 		   homa_local_id(h->common.sender_id),

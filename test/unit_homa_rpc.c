@@ -528,7 +528,7 @@ TEST_F(homa_rpc, homa_rpc_end__delete_deferred_skbs_in_homa_qdisc)
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
 	homa_qdisc_defer_homa(qdev, skb);
-	self->data.seg.offset = htonl(2800);
+	self->data.offset = htonl(2800);
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 2800);
 	homa_qdisc_defer_homa(qdev, skb);
@@ -550,15 +550,15 @@ TEST_F(homa_rpc, homa_rpc_end__dead_frags)
 
 	ASSERT_NE(NULL, crpc1);
 	homa_rpc_end(crpc1);
-	EXPECT_EQ(16, self->homa.max_dead_frags);
-	EXPECT_EQ(16, self->hsk.dead_frags);
+	EXPECT_EQ(17, self->homa.max_dead_frags);
+	EXPECT_EQ(17, self->hsk.dead_frags);
 	crpc2 = unit_client_rpc(&self->hsk, UNIT_RCVD_MSG, self->client_ip,
 				self->server_ip, self->server_port,
 				self->client_id+2, 1000, 1000);
 	ASSERT_NE(NULL, crpc2);
 	homa_rpc_end(crpc2);
-	EXPECT_EQ(18, self->homa.max_dead_frags);
-	EXPECT_EQ(18, self->hsk.dead_frags);
+	EXPECT_EQ(19, self->homa.max_dead_frags);
+	EXPECT_EQ(19, self->hsk.dead_frags);
 }
 
 TEST_F(homa_rpc, homa_rpc_abort__server)
@@ -835,7 +835,7 @@ TEST_F(homa_rpc, homa_rpc_reap__stop_because_of_BATCH_MAX_FRAGS)
 	homa_rpc_end(crpc2);
 	homa_rpc_end(crpc3);
 	EXPECT_STREQ("1234 1236 1238", dead_rpcs(&self->hsk));
-	EXPECT_EQ(21, self->hsk.dead_frags);
+	EXPECT_EQ(22, self->hsk.dead_frags);
 
 	/* First call to rpc_reap reaps only crpc1 (lots of frags). */
 	unit_log_clear();
@@ -933,13 +933,13 @@ TEST_F(homa_rpc, homa_rpc_reap__free_gaps)
 	homa_message_in_init(crpc, 10000);
 #endif /* See strip.py */
 	unit_log_clear();
-	self->data.seg.offset = htonl(1400);
+	self->data.offset = htonl(1400);
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 1400);
 	homa_add_packet(crpc, skb);
 	kfree_skb(skb);
 
-	self->data.seg.offset = htonl(4200);
+	self->data.offset = htonl(4200);
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 4200);
 	homa_add_packet(crpc, skb);
@@ -1544,7 +1544,7 @@ TEST_F(homa_rpc, homa_rpc_get_info__HOMA_RPC_RX_READY_and_HOMA_RPC_RX_COPY)
 	EXPECT_EQ(HOMA_RPC_RX_COPY, info.flags);
 
 	/* Second call: all bytes received, but haven't been copied out. */
-	self->data.seg.offset = htonl(1400);
+	self->data.offset = htonl(1400);
 	homa_dispatch_pkts(mock_skb_alloc(self->client_ip, self->server_ip,
 			   &self->data.common, 1000, 0));
 	homa_rpc_get_info(srpc, &info);

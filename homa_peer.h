@@ -10,10 +10,6 @@
 #include "homa_wire.h"
 #include "homa_sock.h"
 
-#ifndef __STRIP__ /* See strip.py */
-#include "homa_hijack.h"
-#endif /* See strip.py */
-
 #include <linux/rhashtable.h>
 
 struct homa_rpc;
@@ -298,7 +294,7 @@ struct homa_route {
 
 	/**
 	 * @flow: Contains parameters used to generate @dst; must be
-	 * retained and passed to ip*xmit.
+	 * retained and passed to homa_*xmit.
 	 */
 	struct flowi flow;
 
@@ -427,6 +423,34 @@ static inline void homa_route_hold(struct homa_route *route)
 }
 
 /**
+ * homa_route_dst() - Return the dst for a route, with a reference taken
+ * for the caller.
+ * @route:   Route whose dst is needed. Caller must hold a reference to it.
+ * Return:   The route's dst; the caller must release the reference.
+ */
+static inline struct dst_entry *homa_route_dst(struct homa_route *route)
+{
+	struct dst_entry *dst;
+
+	rcu_read_lock();
+	dst = rcu_dereference(route->dst);
+	dst_hold(dst);
+	rcu_read_unlock();
+	return dst;
+}
+
+/**
+ * homa_route_flow() - Return the flow that was used to look up a route's dst.
+ * @route:   Route whose flow is needed. Caller must hold a reference to it.
+ * Return:   The route's flow, valid as long as the caller holds its
+ *           reference to the route.
+ */
+static inline struct flowi *homa_route_flow(struct homa_route *route)
+{
+	return &route->flow;
+}
+
+/**
  * homa_route_release() - Release a reference on a route (cancels the effect of
  * a previous call to homa_route_hold). If the reference count becomes zero
  * then the route may be deleted at any time.
@@ -452,32 +476,6 @@ static inline int homa_peer_compare(struct rhashtable_compare_arg *arg,
 
 	return !(ipv6_addr_equal(&key->addr, &peer->ht_key.addr) &&
 		 peer->ht_key.hnet == key->hnet);
-}
-
-/**
- * homa_route_xmit() - Transmit a packet according to a given route.
- * @skb:      Packet to transmit.
- * @hsk:      Socket on which to transmit packet.
- * @route:    Route to use to transmit packet.
- * @priority: Priority for packet.
- * Return:    0 for success, otherwise a negative errno.
- */
-static inline int homa_route_xmit(struct sk_buff *skb, struct homa_sock *hsk,
-				  struct homa_route *route, int priority)
-{
-	rcu_read_lock();
-	dst_hold(rcu_dereference(route->dst));
-	skb_dst_set(skb, rcu_dereference(route->dst));
-	rcu_read_unlock();
-	IF_NO_STRIP(priority = hsk->homa->priority_map[priority]);
-	if (ipv6_addr_v4mapped(&route->peer->addr)) {
-		IF_NO_STRIP(homa_hijack_set_hdr(skb, route, false));
-		hsk->inet.tos = priority << 5;
-		return ip_queue_xmit(&hsk->inet.sk, skb, &route->flow);
-	}
-	IF_NO_STRIP(homa_hijack_set_hdr(skb, route, true));
-	return ip6_xmit(&hsk->inet.sk, skb, &route->flow.u.ip6, 0,
-			NULL, priority << 5, 0);
 }
 
 /**

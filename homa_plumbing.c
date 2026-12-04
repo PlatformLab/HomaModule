@@ -10,7 +10,6 @@
 
 #ifndef __STRIP__ /* See strip.py */
 #include "homa_grant.h"
-#include "homa_hijack.h"
 #include "homa_offload.h"
 #include "homa_qdisc.h"
 #endif /* See strip.py */
@@ -140,19 +139,6 @@ static struct inet_protosw homav6_protosw = {
 	.flags             = INET_PROTOSW_REUSE,
 };
 
-/* This structure is used by IP to deliver incoming Homa packets to us. */
-static struct net_protocol homa_protocol = {
-	.handler =	homa_softirq,
-	.err_handler =	homa_err_handler_v4,
-	.no_policy =     1,
-};
-
-static struct inet6_protocol homav6_protocol = {
-	.handler =	homa_softirq,
-	.err_handler =	homa_err_handler_v6,
-	.flags =        INET6_PROTO_NOPOLICY | INET6_PROTO_FINAL,
-};
-
 #ifndef __STRIP__ /* See strip.py */
 /* Used to configure sysctl access to Homa configuration parameters. The
  * @data fields are actually offsets within a struct homa; these are converted
@@ -240,13 +226,6 @@ static struct ctl_table homa_ctl_table[] = {
 	{
 		.procname	= "gso_force_software",
 		.data		= OFFSET(gso_force_software),
-		.maxlen		= sizeof(int),
-		.mode		= 0644,
-		.proc_handler	= homa_dointvec
-	},
-	{
-		.procname	= "hijack_tcp",
-		.data		= OFFSET(hijack_tcp),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= homa_dointvec
@@ -448,9 +427,7 @@ static struct hrtimer hrtimer;
 int __init homa_load(void)
 {
 	struct homa *homa = &homa_data;
-	bool init_protocol6 = false;
 	bool init_protosw6 = false;
-	bool init_protocol = false;
 	bool init_protosw = false;
 	bool init_net_ops = false;
 	bool init_proto6 = false;
@@ -459,7 +436,6 @@ int __init homa_load(void)
 	int status;
 
 	IF_NO_STRIP(bool init_metrics = false);
-	IF_NO_STRIP(bool init_offload = false);
 	IF_NO_STRIP(bool init_sysctl = false);
 	IF_NO_STRIP(bool init_qdisc = false);
 
@@ -488,19 +464,17 @@ int __init homa_load(void)
 	/* Extra constraints on data packets:
 	 * - Ensure minimum header length so Homa doesn't have to worry about
 	 *   padding data packets.
-	 * - Make sure data packet headers are a multiple of 4 bytes (needed
-	 *   for TCP/TSO compatibility).
 	 */
 	BUILD_BUG_ON(sizeof(struct homa_data_hdr) < HOMA_MIN_PKT_LENGTH);
-	BUILD_BUG_ON((sizeof(struct homa_data_hdr) -
-		      sizeof(struct homa_seg_hdr)) & 0x3);
 
 #ifndef __STRIP__ /* See strip.py */
 	/* Homa requires at least 8 priority levels. */
 	BUILD_BUG_ON(HOMA_MAX_PRIORITIES < 8);
 #endif /* See strip.py */
 
-	/* Detect size changes in uAPI structs. */
+	/* Detect size changes in wire formats and uAPI structs. */
+	BUILD_BUG_ON(sizeof(struct homa_common_hdr) != 13);
+	BUILD_BUG_ON(sizeof(struct homa_data_hdr) != 34);
 	BUILD_BUG_ON(sizeof(struct homa_sendmsg_args) != 24);
 	BUILD_BUG_ON(sizeof(struct homa_recvmsg_args) != 88);
 #ifndef __STRIP__ /* See strip.py */
@@ -509,9 +483,8 @@ int __init homa_load(void)
 
 #ifndef __UPSTREAM__ /* See strip.py */
 	pr_err("Homa module loading\n");
-	pr_notice("Homa structure sizes: homa_data_hdr %lu, homa_seg_hdr %lu, ack %lu, route %lu, peer %lu, ip_hdr %lu flowi %lu ipv6_hdr %lu, flowi6 %lu tcp_sock %lu homa_rpc %lu sk_buff %lu skb_shared_info %lu rcvmsg_control %lu union sockaddr_in_union %lu HOMA_MAX_BPAGES %u NR_CPUS %u nr_cpu_ids %u, MAX_NUMNODES %d\n",
+	pr_notice("Homa structure sizes: homa_data_hdr %lu, ack %lu, route %lu, peer %lu, ip_hdr %lu flowi %lu ipv6_hdr %lu, flowi6 %lu tcp_sock %lu homa_rpc %lu sk_buff %lu skb_shared_info %lu rcvmsg_control %lu union sockaddr_in_union %lu HOMA_MAX_BPAGES %u NR_CPUS %u nr_cpu_ids %u, MAX_NUMNODES %d\n",
 		  sizeof(struct homa_data_hdr),
-		  sizeof(struct homa_seg_hdr),
 		  sizeof(struct homa_ack),
 		  sizeof(struct homa_route),
 		  sizeof(struct homa_peer),
@@ -542,6 +515,11 @@ int __init homa_load(void)
 		goto error;
 	init_homa = true;
 
+#ifndef __STRIP__ /* See strip.py */
+	homa_offload_init();
+#endif /* See strip.py */
+
+	/* Packets can start arriving as soon as this is invoked. */
 	status = register_pernet_subsys(&homa_net_ops);
 	if (status != 0) {
 		pr_err("Homa got error from register_pernet_subsys: %d\n",
@@ -575,22 +553,6 @@ int __init homa_load(void)
 	}
 	init_protosw6 = true;
 
-	status = inet_add_protocol(&homa_protocol, IPPROTO_HOMA);
-	if (status != 0) {
-		pr_err("inet_add_protocol failed in %s: %d\n", __func__,
-		       status);
-		goto error;
-	}
-	init_protocol = true;
-
-	status = inet6_add_protocol(&homav6_protocol, IPPROTO_HOMA);
-	if (status != 0) {
-		pr_err("inet6_add_protocol failed in %s: %d\n",  __func__,
-		       status);
-		goto error;
-	}
-	init_protocol6 = true;
-
 #ifndef __STRIP__ /* See strip.py */
 	status = homa_metrics_init();
 	if (status != 0)
@@ -605,13 +567,6 @@ int __init homa_load(void)
 		goto error;
 	}
 	init_sysctl = true;
-
-	status = homa_offload_init();
-	if (status != 0) {
-		pr_err("Homa couldn't init offloads\n");
-		goto error;
-	}
-	init_offload = true;
 
 	status = homa_qdisc_register();
 	if (status != 0) {
@@ -630,9 +585,6 @@ int __init homa_load(void)
 		goto error;
 	}
 
-#ifndef __STRIP__ /* See strip.py */
-	homa_hijack_init();
-#endif /* See strip.py */
 #ifndef __UPSTREAM__ /* See strip.py */
 	tt_set_temp(homa->temp);
 #endif /* See strip.py */
@@ -645,17 +597,11 @@ error:
 #ifndef __STRIP__ /* See strip.py */
 	if (init_qdisc)
 		homa_qdisc_unregister();
-	if (init_offload)
-		homa_offload_end();
 	if (init_sysctl)
 		unregister_net_sysctl_table(homa_ctl_header);
 	if (init_metrics)
 		homa_metrics_end();
 #endif /* See strip.py */
-	if (init_protocol)
-		inet_del_protocol(&homa_protocol, IPPROTO_HOMA);
-	if (init_protocol6)
-		inet6_del_protocol(&homav6_protocol, IPPROTO_HOMA);
 	if (init_protosw)
 		inet_unregister_protosw(&homa_protosw);
 	if (init_protosw6)
@@ -686,21 +632,14 @@ void __exit homa_unload(void)
 
 	pr_notice("Homa module unloading\n");
 
-#ifndef __STRIP__ /* See strip.py */
-	homa_hijack_end();
-#endif /* See strip.py */
 	if (timer_kthread)
 		kthread_stop(timer_kthread);
 #ifndef __STRIP__ /* See strip.py */
 	homa_qdisc_unregister();
-	if (homa_offload_end() != 0)
-		pr_err("Homa couldn't stop offloads\n");
 	unregister_net_sysctl_table(homa_ctl_header);
 	homa_metrics_end();
 #endif /* See strip.py */
-	inet_del_protocol(&homa_protocol, IPPROTO_HOMA);
 	inet_unregister_protosw(&homa_protosw);
-	inet6_del_protocol(&homav6_protocol, IPPROTO_HOMA);
 	inet6_unregister_protosw(&homav6_protosw);
 	proto_unregister(&homa_prot);
 	proto_unregister(&homav6_prot);
@@ -722,7 +661,7 @@ module_exit(homa_unload);
 int homa_net_start(struct net *net)
 {
 	pr_notice("Homa attaching to net namespace\n");
-	return homa_net_init(homa_net(net), &homa_data);
+	return homa_net_init(homa_net(net), &homa_data, net);
 }
 
 /**
@@ -1585,16 +1524,18 @@ void homa_unhash(struct sock *sk)
 /**
  * homa_softirq() - This function is invoked at SoftIRQ level to handle
  * incoming packets.
- * @skb:   The incoming packet.
+ * @sk:    Socket that received @skb; not used.
+ * @skb:   The incoming packet. It may have a frag_list of additional
+ *         packets.
  * Return: Always 0
  */
-int homa_softirq(struct sk_buff *skb)
+int homa_softirq(struct sock *sk, struct sk_buff *skb)
 {
 	struct sk_buff *packets, *other_pkts, *next;
 	struct sk_buff **prev_link, **other_link;
 	enum skb_drop_reason reason;
 	struct homa_common_hdr *h;
-	int header_offset;
+	u32 length;
 
 	IF_NO_STRIP(struct homa *homa = homa_net(dev_net(skb->dev))->homa);
 	IF_NO_STRIP(u64 start);
@@ -1619,10 +1560,8 @@ int homa_softirq(struct sk_buff *skb)
 	for (skb = packets; skb; skb = next) {
 		next = skb->next;
 
-		/* Make the header available at skb->data, even if the packet
-		 * is fragmented. One complication: it's possible that the IP
-		 * header hasn't yet been removed (this happens for GRO packets
-		 * on the frag_list, since they aren't handled explicitly by IP.
+		/* Make the header available through homa_header, even if
+		 * the packet is fragmented.
 		 */
 		if (!homa_make_header_avl(skb)) {
 #ifndef __STRIP__ /* See strip.py */
@@ -1633,23 +1572,21 @@ int homa_softirq(struct sk_buff *skb)
 			reason = SKB_DROP_REASON_HDR_TRUNC;
 			goto discard;
 		}
-		header_offset = skb_transport_header(skb) - skb->data;
-		if (header_offset)
-			__skb_pull(skb, header_offset);
 
 		/* Reject packets that are too short or have bogus types. */
-		h = (struct homa_common_hdr *)skb->data;
-		if (unlikely(skb->len < sizeof(struct homa_common_hdr) ||
+		h = homa_header(skb);
+		length = skb->len - ((u8 *)h - skb->data);
+		if (unlikely(length < sizeof(struct homa_common_hdr) ||
 			     h->type < DATA || h->type > MAX_OP ||
-			     skb->len < header_lengths[h->type - DATA])) {
+			     length < header_lengths[h->type - DATA])) {
 #ifndef __STRIP__ /* See strip.py */
 			const struct in6_addr saddr =
 					skb_canonical_ipv6_saddr(skb);
 			if (homa->verbose)
-				pr_warn("Homa %s packet from %s too short: %d bytes\n",
+				pr_warn("Homa %s packet from %s too short: %u bytes\n",
 					homa_symbol_for_type(h->type),
 					homa_print_ipv6_addr(&saddr),
-					skb->len - header_offset);
+					length);
 #endif /* See strip.py */
 			INC_METRIC(short_packets, 1);
 			reason = SKB_DROP_REASON_PKT_TOO_SMALL;
@@ -1711,10 +1648,10 @@ discard:
 		saddr = skb_canonical_ipv6_saddr(skb);
 		other_pkts = NULL;
 		other_link = &other_pkts;
-		h = (struct homa_common_hdr *)skb->data;
+		h = homa_header(skb);
 		for (skb2 = skb->next; skb2; skb2 = next) {
 			next = skb2->next;
-			h2 = (struct homa_common_hdr *)skb2->data;
+			h2 = homa_header(skb2);
 			if (h2->sender_id == h->sender_id) {
 				saddr2 = skb_canonical_ipv6_saddr(skb2);
 				if (ipv6_addr_equal(&saddr, &saddr2)) {
@@ -1733,8 +1670,8 @@ discard:
 			 homa_local_id(h->sender_id));
 		for (skb2 = packets; skb2; skb2 = skb2->next) {
 			struct homa_data_hdr *h3 = (struct homa_data_hdr *)
-					skb2->data;
-			UNIT_LOG("", " %d", ntohl(h3->seg.offset));
+					homa_header(skb2);
+			UNIT_LOG("", " %d", ntohl(h3->offset));
 		}
 #endif /* __UNIT_TEST__ */
 		homa_dispatch_pkts(packets);
@@ -1745,86 +1682,6 @@ discard:
 	atomic_dec(&per_cpu(homa_offload_core, raw_smp_processor_id()).softirq_backlog);
 #endif /* See strip.py */
 	INC_METRIC(softirq_cycles, homa_clock() - start);
-	return 0;
-}
-
-/**
- * homa_err_handler_v4() - Invoked by IP to handle an incoming error
- * packet, such as ICMP UNREACHABLE.
- * @skb:    The incoming packet; skb->data points to the byte just after
- *          the ICMP header (the first byte of the embedded packet IP header).
- * @skb:   The incoming packet.
- * @info:  Information about the error that occurred?
- *
- * Return: zero, or a negative errno if the error couldn't be handled here.
- */
-int homa_err_handler_v4(struct sk_buff *skb, u32 info)
-{
-	struct homa *homa = homa_net(dev_net(skb->dev))->homa;
-	const struct icmphdr *icmp = icmp_hdr(skb);
-	struct in6_addr daddr;
-	int type = icmp->type;
-	int code = icmp->code;
-	struct iphdr *iph;
-	int error = 0;
-	int port = 0;
-
-	iph = (struct iphdr *)(skb->data);
-	ipv6_addr_set_v4mapped(iph->daddr, &daddr);
-	if (type == ICMP_DEST_UNREACH && code == ICMP_PORT_UNREACH) {
-		struct homa_common_hdr *h = (struct homa_common_hdr *)(skb->data
-				+ iph->ihl * 4);
-
-		port = ntohs(h->dport);
-		error = -ENOTCONN;
-	} else if (type == ICMP_DEST_UNREACH) {
-		if (code == ICMP_PROT_UNREACH)
-			error = -EPROTONOSUPPORT;
-		else
-			error = -EHOSTUNREACH;
-	} else {
-		pr_notice("%s invoked with info %x, ICMP type %d, ICMP code %d\n",
-			  __func__, info, type, code);
-	}
-	if (error != 0)
-		homa_abort_rpcs(homa, &daddr, port, error);
-	return 0;
-}
-
-/**
- * homa_err_handler_v6() - Invoked by IP to handle an incoming error
- * packet, such as ICMP UNREACHABLE.
- * @skb:    The incoming packet; skb->data points to the byte just after
- *          the ICMP header (the first byte of the embedded packet IP header).
- * @opt:    Not used.
- * @type:   Type of ICMP packet.
- * @code:   Additional information about the error.
- * @offset: Total length of IPv6 header, including any extension headers.
- * @info:   Information about the error that occurred?
- *
- * Return: zero, or a negative errno if the error couldn't be handled here.
- */
-int homa_err_handler_v6(struct sk_buff *skb, struct inet6_skb_parm *opt,
-			u8 type,  u8 code,  int offset,  __be32 info)
-{
-	const struct ipv6hdr *iph = (const struct ipv6hdr *)skb->data;
-	struct homa *homa = homa_net(dev_net(skb->dev))->homa;
-	int error = 0;
-	int port = 0;
-
-	if (type == ICMPV6_DEST_UNREACH && code == ICMPV6_PORT_UNREACH) {
-		const struct homa_common_hdr *h;
-
-		h = (struct homa_common_hdr *)(skb->data + offset);
-		port = ntohs(h->dport);
-		error = -ENOTCONN;
-	} else if (type == ICMPV6_DEST_UNREACH && code == ICMPV6_ADDR_UNREACH) {
-		error = -EHOSTUNREACH;
-	} else if (type == ICMPV6_PARAMPROB && code == ICMPV6_UNK_NEXTHDR) {
-		error = -EPROTONOSUPPORT;
-	}
-	if (error != 0)
-		homa_abort_rpcs(homa, &iph->daddr, port, error);
 	return 0;
 }
 

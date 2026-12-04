@@ -421,9 +421,9 @@ char *homa_metrics_print(void)
 		M("gen3_alt_handoffs", m->gen3_alt_handoffs,
 		  "Gen3 handoffs to secondary core (primary was busy)\n");
 		M("gro_grant_bypasses", m->gro_grant_bypasses,
-		  "Grant packets passed directly to homa_softirq by homa_gro_receive\n");
+		  "Grant packets passed directly to homa_softirq during GRO\n");
 		M("gro_data_bypasses", m->gro_data_bypasses,
-		  "Data packets passed directly to homa_softirq by homa_gro_receive\n");
+		  "Data packets passed directly to homa_softirq during GRO\n");
 		for (i = 0; i < NUM_TEMP_METRICS;  i++) {
 			snprintf(name, sizeof(name), "temp%d", i);
 			M(name, m->temp[i], "Temporary use in testing\n");

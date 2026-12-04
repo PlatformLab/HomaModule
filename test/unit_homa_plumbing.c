@@ -18,6 +18,7 @@ FIXTURE(homa_plumbing) {
 	u64 server_id;
 	struct homa homa;
 	struct homa_net *hnet;
+	struct sock *tunnel_sk;
 	struct homa_sock hsk;
 	union sockaddr_in_union client_addr;
 	union sockaddr_in_union server_addr;
@@ -48,6 +49,7 @@ FIXTURE_SETUP(homa_plumbing)
 	if (self->homa.wmem_max == 0)
 		printf("homa_plumbing fixture found wmem_max 0\n");
 	self->hnet = mock_hnet(0, &self->homa);
+	self->tunnel_sk = self->hnet->udp4->sk;
 	mock_sock_init(&self->hsk, self->hnet, 0);
 	self->client_addr.in6.sin6_family = self->hsk.inet.sk.sk_family;
 	self->server_addr.in6.sin6_family = self->hsk.inet.sk.sk_family;
@@ -157,8 +159,6 @@ TEST_F(homa_plumbing, homa_load__error_in_inet6_register_protosw)
 TEST_F(homa_plumbing, homa_load__destroy_after_unregister)
 {
 	const char *events[] = {
-		"inet_del_protocol",
-		"inet6_del_protocol",
 		"inet_unregister_protosw",
 		"inet6_unregister_protosw",
 		"proto_unregister HOMA",
@@ -202,6 +202,20 @@ TEST_F(homa_plumbing, homa_load__destroy_after_unregister)
 	if (destroy)
 		EXPECT_NOSUBSTR("homa_destroy",
 				destroy + strlen("homa_destroy"));
+}
+TEST_F(homa_plumbing, homa_load__udp_init_fails)
+{
+	homa_destroy(&self->homa);
+
+	/* Namespace initialization fails when creating the IPv6 tunnel
+	 * socket; the IPv4 socket must be released.
+	 */
+	mock_pernet_init = 1;
+	mock_udp_create_errors = 2;
+	mock_log_udp = 1;
+	unit_log_clear();
+	EXPECT_EQ(EADDRINUSE, -homa_load());
+	EXPECT_SUBSTR("udp_tunnel_sock_release ipv4", unit_log_get());
 }
 
 TEST_F(homa_plumbing, homa_net_exit__free_route)
@@ -1475,8 +1489,27 @@ TEST_F(homa_plumbing, homa_softirq__basics)
 
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			     &self->data.common, 1400, 1400);
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
+}
+TEST_F(homa_plumbing, homa_softirq__packets_from_gro)
+{
+	struct sk_buff *skb, *skb2;
+
+	/* GRO leaves the IP header at the front of the packets in the
+	 * frag_list.
+	 */
+	self->data.msg_length = htonl(2800);
+	skb = mock_skb_alloc(self->client_ip, self->server_ip,
+			     &self->data.common, 1400, 0);
+	self->data.offset = htonl(1400);
+	skb2 = unit_gro_skb(self->client_ip, self->server_ip,
+			    &self->data.common, 1400);
+	skb_shinfo(skb)->frag_list = skb2;
+	skb2->next = NULL;
+	unit_log_clear();
+	homa_softirq(self->tunnel_sk, skb);
+	EXPECT_SUBSTR("homa_softirq id 1235, offsets 0 1400", unit_log_get());
 }
 TEST_F(homa_plumbing, homa_softirq__cant_pull_header)
 {
@@ -1485,18 +1518,8 @@ TEST_F(homa_plumbing, homa_softirq__cant_pull_header)
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			     &self->data.common, 1400, 1400);
 	skb->data_len = skb->len - 20;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_STREQ("pskb discard", unit_log_get());
-}
-TEST_F(homa_plumbing, homa_softirq__remove_extra_headers)
-{
-	struct sk_buff *skb;
-
-	skb = mock_skb_alloc(self->client_ip, self->server_ip,
-			     &self->data.common, 1400, 1400);
-	__skb_push(skb, 10);
-	homa_softirq(skb);
-	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
 }
 TEST_F(homa_plumbing, homa_softirq__packet_too_short)
 {
@@ -1506,7 +1529,7 @@ TEST_F(homa_plumbing, homa_softirq__packet_too_short)
 	h.common.type = ACK;
 	skb = mock_skb_alloc(self->client_ip, self->server_ip, &h.common, 0, 0);
 	skb->len -= 1;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 #ifndef __STRIP__ /* See strip.py */
 	EXPECT_EQ(1, homa_metrics_per_cpu()->short_packets);
@@ -1519,7 +1542,7 @@ TEST_F(homa_plumbing, homa_softirq__bogus_packet_type)
 	self->data.common.type = MAX_OP + 1;
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			     &self->data.common, 1400, 1400);
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 #ifndef __STRIP__ /* See strip.py */
 	EXPECT_EQ(1, homa_metrics_per_cpu()->short_packets);
@@ -1539,19 +1562,19 @@ TEST_F(homa_plumbing, homa_softirq__process_short_messages_first)
 			      &self->data.common, 300, 0);
 	self->data.common.sender_id = cpu_to_be64(200);
 	self->data.msg_length = htonl(1600);
-	self->data.seg.offset = htonl(1400);
+	self->data.offset = htonl(1400);
 	skb3 = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 200, 0);
 	self->data.common.sender_id = cpu_to_be64(5000);
 	self->data.msg_length = htonl(5000);
-	self->data.seg.offset = 0;
+	self->data.offset = 0;
 	skb4 = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
 	skb_shinfo(skb)->frag_list = skb2;
 	skb2->next = skb3;
 	skb3->next = skb4;
 	skb4->next = NULL;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	unit_log_clear();
 	unit_log_active_ids(&self->hsk);
 	EXPECT_STREQ("301 2001 201 5001", unit_log_get());
@@ -1576,7 +1599,7 @@ TEST_F(homa_plumbing, homa_softirq__process_control_first)
 	skb_shinfo(skb)->frag_list = skb2;
 	skb2->next = NULL;
 	unit_log_clear();
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_SUBSTR("homa_softirq shortcut type 0x13", unit_log_get());
 }
 TEST_F(homa_plumbing, homa_softirq__nothing_to_reorder)
@@ -1598,7 +1621,7 @@ TEST_F(homa_plumbing, homa_softirq__nothing_to_reorder)
 	skb_shinfo(skb)->frag_list = skb2;
 	skb2->next = skb3;
 	skb3->next = NULL;
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	unit_log_clear();
 	unit_log_active_ids(&self->hsk);
 	EXPECT_STREQ("2001 3001 5001", unit_log_get());
@@ -1624,7 +1647,7 @@ TEST_F(homa_plumbing, homa_softirq__per_rpc_batching)
 	tail = tail->next;
 
 	self->data.common.sender_id = cpu_to_be64(2002);
-	self->data.seg.offset = htonl(1400);
+	self->data.offset = htonl(1400);
 	tail->next = mock_skb_alloc(self->client_ip, self->server_ip,
 				    &self->data.common, 1400, 0);
 	tail = tail->next;
@@ -1635,25 +1658,25 @@ TEST_F(homa_plumbing, homa_softirq__per_rpc_batching)
 	tail = tail->next;
 
 	self->data.common.sender_id = cpu_to_be64(2002);
-	self->data.seg.offset = htonl(4200);
+	self->data.offset = htonl(4200);
 	tail->next = mock_skb_alloc(self->client_ip, self->server_ip,
 				    &self->data.common, 1400, 0);
 	tail = tail->next;
 
 	self->data.common.sender_id = cpu_to_be64(2002);
-	self->data.seg.offset = htonl(2800);
+	self->data.offset = htonl(2800);
 	tail->next = mock_skb_alloc(self->client_ip, self->server_ip,
 				    &self->data.common, 1400, 0);
 	tail = tail->next;
 
 	self->data.common.sender_id = cpu_to_be64(2004);
-	self->data.seg.offset = htonl(5600);
+	self->data.offset = htonl(5600);
 	tail->next = mock_skb_alloc(self->client_ip, self->server_ip,
 				    &self->data.common, 1400, 0);
 	tail = tail->next;
 
 	self->data.common.sender_id = cpu_to_be64(2002);
-	self->data.seg.offset = htonl(7000);
+	self->data.offset = htonl(7000);
 	tail->next = mock_skb_alloc(self->client_ip, self->server_ip,
 				    &self->data.common, 1400, 0);
 	tail = tail->next;
@@ -1661,7 +1684,7 @@ TEST_F(homa_plumbing, homa_softirq__per_rpc_batching)
 	skb_shinfo(skb)->frag_list = skb->next;
 	skb->next = NULL;
 	unit_log_clear();
-	homa_softirq(skb);
+	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_STREQ("homa_softirq id 2001, offsets 0; "
 			"sk->sk_data_ready invoked; "
 			"homa_softirq id 2003, offsets 0 1400 4200 2800 7000; "
@@ -1669,120 +1692,6 @@ TEST_F(homa_plumbing, homa_softirq__per_rpc_batching)
 			"homa_softirq id 2005, offsets 0 1400 5600; "
 			"sk->sk_data_ready invoked",
 			unit_log_get());
-}
-
-TEST_F(homa_plumbing, homa_err_handler_v4__port_unreachable)
-{
-	struct homa_rpc *crpc;
-	struct icmphdr *icmph;
-	struct sk_buff *icmp, *failed;
-
-	mock_ipv6 = false;
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			       self->server_ip, self->server_port,
-			       self->client_id, 100, 100);
-	ASSERT_NE(NULL, crpc);
-
-	failed = mock_skb_alloc(self->server_ip, self->client_ip,
-				&self->data.common, 100, 0);
-	ip_hdr(failed)->daddr = ipv6_to_ipv4(self->server_ip[0]);
-
-	icmp = mock_raw_skb(self->server_ip, self->client_ip, IPPROTO_ICMP,
-			    1000);
-	icmph = skb_put(icmp, sizeof *icmph);
-	icmph->type = ICMP_DEST_UNREACH;
-	icmph->code = ICMP_PORT_UNREACH;
-	icmp->data = skb_tail_pointer(icmp);
-	memcpy(skb_put(icmp, failed->len), failed->head, failed->len);
-
-	EXPECT_EQ(0, homa_err_handler_v4(icmp, 111));
-	EXPECT_EQ(ENOTCONN, -crpc->error);
-
-	kfree_skb(icmp);
-	kfree_skb(failed);
-}
-TEST_F(homa_plumbing, homa_err_handler_v4__host_unreachable)
-{
-	struct homa_rpc *crpc;
-	struct icmphdr *icmph;
-	struct sk_buff *icmp, *failed;
-
-	mock_ipv6 = false;
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			       self->server_ip, self->server_port,
-			       self->client_id, 100, 100);
-	ASSERT_NE(NULL, crpc);
-
-	failed = mock_skb_alloc(self->server_ip, self->client_ip,
-				&self->data.common, 100, 0);
-	ip_hdr(failed)->daddr = ipv6_to_ipv4(self->server_ip[0]);
-
-	icmp = mock_raw_skb(self->server_ip, self->client_ip, IPPROTO_ICMP,
-			    1000);
-	icmph = skb_put(icmp, sizeof *icmph);
-	icmph->type = ICMP_DEST_UNREACH;
-	icmph->code = ICMP_HOST_UNKNOWN;
-	icmp->data = skb_tail_pointer(icmp);
-	memcpy(skb_put(icmp, failed->len), failed->head, failed->len);
-
-	EXPECT_EQ(0, homa_err_handler_v4(icmp, 111));
-	EXPECT_EQ(EHOSTUNREACH, -crpc->error);
-
-	kfree_skb(icmp);
-	kfree_skb(failed);
-}
-
-TEST_F(homa_plumbing, homa_err_handler_v6__port_unreachable)
-{
-	struct homa_rpc *crpc;
-	struct sk_buff *icmp, *failed;
-
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			       self->server_ip, self->server_port,
-			       self->client_id, 100, 100);
-	ASSERT_NE(NULL, crpc);
-
-	failed = mock_skb_alloc(self->server_ip, self->client_ip,
-				&self->data.common, 100, 0);
-	ipv6_hdr(failed)->daddr = self->server_ip[0];
-
-	icmp = mock_raw_skb(self->server_ip, self->client_ip, IPPROTO_ICMP,
-			    1000);
-	memcpy(skb_put(icmp, failed->len), skb_network_header(failed),
-	       failed->len);
-
-	EXPECT_EQ(0, homa_err_handler_v6(icmp, NULL, ICMPV6_DEST_UNREACH,
-					 ICMPV6_PORT_UNREACH, 40, 111));
-	EXPECT_EQ(ENOTCONN, -crpc->error);
-
-	kfree_skb(icmp);
-	kfree_skb(failed);
-}
-TEST_F(homa_plumbing, homa_err_handler_v6__protocol_not_supported)
-{
-	struct homa_rpc *crpc;
-	struct sk_buff *icmp, *failed;
-
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			       self->server_ip, self->server_port,
-			       self->client_id, 100, 100);
-	ASSERT_NE(NULL, crpc);
-
-	failed = mock_skb_alloc(self->server_ip, self->client_ip,
-				&self->data.common, 100, 0);
-	ipv6_hdr(failed)->daddr = self->server_ip[0];
-
-	icmp = mock_raw_skb(self->server_ip, self->client_ip, IPPROTO_ICMP,
-			    1000);
-	memcpy(skb_put(icmp, failed->len), skb_network_header(failed),
-	       failed->len);
-
-	EXPECT_EQ(0, homa_err_handler_v6(icmp, NULL, ICMPV6_PARAMPROB,
-					 ICMPV6_UNK_NEXTHDR, 40, 111));
-	EXPECT_EQ(EPROTONOSUPPORT, -crpc->error);
-
-	kfree_skb(icmp);
-	kfree_skb(failed);
 }
 
 TEST_F(homa_plumbing, homa_poll__no_tx_buffer_space)

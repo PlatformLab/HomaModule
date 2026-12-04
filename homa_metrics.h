@@ -787,15 +787,15 @@ struct homa_metrics {
 
 	/**
 	 * @gro_grant_bypasses: total number of GRANT packets passed directly
-	 * to homa_softirq by homa_gro_receive, bypassing the normal SoftIRQ
-	 * mechanism (triggered by HOMA_GRO_FAST_GRANTS).
+	 * to homa_softirq during GRO, bypassing the normal SoftIRQ mechanism
+	 * (triggered by HOMA_GRO_FAST_GRANTS).
 	 */
 	u64 gro_grant_bypasses;
 
 	/**
 	 * @gro_data_bypasses: total number of DATA packets passed directly
-	 * to homa_softirq by homa_gro_receive, bypassing the normal SoftIRQ
-	 * mechanism (triggered by HOMA_GRO_SHORT_BYPASS).
+	 * to homa_softirq during GRO, bypassing the normal SoftIRQ mechanism
+	 * (triggered by HOMA_GRO_SHORT_BYPASS).
 	 */
 	u64 gro_data_bypasses;
 

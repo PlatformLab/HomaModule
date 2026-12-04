@@ -19,6 +19,26 @@
 #endif /* See strip.py */
 
 /**
+ * unit_gro_skb() - Create a Homa packet in the form that the UDP GRO code
+ * passes to Homa: skb->data refers to the IP header and the transport
+ * header refers to the UDP header.
+ * @saddr:    Source address for the packet.
+ * @daddr:    Destination address for the packet.
+ * @header:   Homa header for the packet; the full header for its type is
+ *            used (see mock_skb_alloc).
+ * @payload:  Number of bytes of data to add after the Homa header.
+ * Return:    The new packet.
+ */
+struct sk_buff *unit_gro_skb(struct in6_addr *saddr, struct in6_addr *daddr,
+			     struct homa_common_hdr *header, int payload)
+{
+	struct sk_buff *skb = mock_skb_alloc(saddr, daddr, header, payload, 0);
+
+	skb_push(skb, mock_ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr));
+	return skb;
+}
+
+/**
  * unit_client_rpc() - Create a homa_client_rpc and arrange for it to be
  * in a given state.
  * @hsk:           Socket that will receive the incoming RPC.
@@ -110,7 +130,7 @@ struct homa_rpc *unit_client_rpc(struct homa_sock *hsk,
 		this_size = resp_length - bytes_received;
 		if (this_size >  UNIT_TEST_DATA_PER_PACKET)
 			this_size = UNIT_TEST_DATA_PER_PACKET;
-		h.seg.offset = htonl(bytes_received);
+		h.offset = htonl(bytes_received);
 		homa_dispatch_pkts(mock_skb_alloc(server_ip, client_ip,
 						  &h.common, this_size, 0));
 	}
@@ -375,7 +395,7 @@ struct homa_rpc *unit_server_rpc(struct homa_sock *hsk,
 
 		if (this_size >  UNIT_TEST_DATA_PER_PACKET)
 			this_size = UNIT_TEST_DATA_PER_PACKET;
-		h.seg.offset = htonl(bytes_received);
+		h.offset = htonl(bytes_received);
 		homa_dispatch_pkts(mock_skb_alloc(client_ip, server_ip,
 						  &h.common, this_size, 0));
 	}
@@ -528,8 +548,8 @@ const char *unit_log_deferred(struct homa_qdisc_dev *qdev)
 		rpc = container_of(node, struct homa_rpc, qrpc.rb_node);
 		unit_log_printf("; ", "[id %llu, offsets", rpc->id);
         	skb_queue_walk(&rpc->qrpc.packets, skb) {
-			h = (struct homa_data_hdr *)skb_transport_header(skb);
-			unit_log_printf(" ", "%d", ntohl(h->seg.offset));
+			h = (struct homa_data_hdr *)homa_header(skb);
+			unit_log_printf(" ", "%d", ntohl(h->offset));
 		}
 		unit_log_printf("", "]");
 	}

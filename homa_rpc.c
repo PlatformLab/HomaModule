@@ -747,7 +747,7 @@ struct homa_rpc *homa_rpc_find_from_skb(struct sk_buff *skb, bool incoming)
 	u64 id;
 
 	/* Find the appropriate socket.*/
-	h = (struct homa_common_hdr *)skb_transport_header(skb);
+	h = homa_header(skb);
 	id = be64_to_cpu(h->sender_id);
 	if (incoming) {
 		port = ntohs(h->dport);

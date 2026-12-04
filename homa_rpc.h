@@ -30,7 +30,7 @@ struct homa_message_out {
 	/**
 	 * @frags: Array of fragments that hold the tx message in a ready-
 	 * to-transmit form, consisting of segments, each with a
-	 * homa_seg_hdr followed by the data for that segment. These
+	 * homa_data_hdr followed by the data for that segment. These
 	 * fragments will be incorporated into skb's to transmit the message.
 	 * If this doesn't point to @frag below then it is dynamically
 	 * allocated and must be freed.
@@ -80,8 +80,8 @@ struct homa_message_out {
 
 	/**
 	 * @next_xmit_offset: All bytes in the message, up to but not
-	 * including this one, have been passed to ip_queue_xmit or
-	 * ip6_xmit at least once.
+	 * including this one, have been passed to homa_*xmit at least
+	 * once.
 	 */
 	int next_xmit_offset;
 
