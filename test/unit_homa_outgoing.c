@@ -78,6 +78,7 @@ static const char *log_frags(skb_frag_t *frags, int num_frags,
 	return unit_log_get();
 }
 
+#ifndef __STRIP__ /* See strip.py */
 /* Return a string listing the ids of the RPCs in homa->tx_inactive_rpcs. */
 static const char *log_tx_inactive(struct homa *homa)
 {
@@ -88,6 +89,7 @@ static const char *log_tx_inactive(struct homa *homa)
 		unit_log_printf(" ", "%llu", rpc->id);
 	return unit_log_get();
 }
+#endif /* See strip.py */
 
 FIXTURE(homa_outgoing) {
 	struct in6_addr client_ip[1];
@@ -1562,8 +1564,7 @@ TEST_F(homa_outgoing, homa_xmit_data__metrics_for_server_rpc)
 	EXPECT_EQ(1, homa_metrics_per_cpu()->server_responses_done);
 	homa_rpc_unlock(srpc);
 }
-#endif /* See strip.py */
-TEST_F(homa_outgoing, homa_xmit_data__release_after_last_packet)
+TEST_F(homa_outgoing, homa_xmit_data__deactivate_after_last_packet)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
 			UNIT_OUTGOING, self->client_ip, self->server_ip,
@@ -1578,7 +1579,7 @@ TEST_F(homa_outgoing, homa_xmit_data__release_after_last_packet)
 	EXPECT_FALSE(crpc->msgout.active);
 	EXPECT_EQ(0, self->homa.tx_num_active);
 }
-TEST_F(homa_outgoing, homa_xmit_data__dont_release_message_not_fully_sent)
+TEST_F(homa_outgoing, homa_xmit_data__dont_deactivate_message_not_fully_sent)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
 			UNIT_OUTGOING, self->client_ip, self->server_ip,
@@ -1593,7 +1594,9 @@ TEST_F(homa_outgoing, homa_xmit_data__dont_release_message_not_fully_sent)
 	EXPECT_TRUE(crpc->msgout.active);
 	EXPECT_EQ(1, self->homa.tx_num_active);
 }
+#endif /* See strip.py */
 
+#ifndef __STRIP__ /* See strip.py */
 TEST_F(homa_outgoing, homa_tx_precedes)
 {
 	struct homa_rpc *crpc1, *crpc2;
@@ -1867,6 +1870,7 @@ TEST_F(homa_outgoing, homa_tx_activate_worker__rpc_dead)
 	EXPECT_FALSE(crpc->msgout.active);
 	EXPECT_EQ(0, self->homa.tx_num_active);
 }
+#endif /* See strip.py */
 
 TEST_F(homa_outgoing, homa_resend_data__basics)
 {

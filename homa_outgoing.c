@@ -651,9 +651,11 @@ void homa_xmit_data(struct homa_rpc *rpc)
 
 	while (rpc->state != RPC_DEAD) {
 		xmit_offset = rpc->msgout.next_xmit_offset;
+#ifndef __STRIP__ /* See strip.py */
 		if (xmit_offset == 0 && !READ_ONCE(rpc->msgout.active) &&
 		    !homa_tx_activate(rpc))
 			break;
+#endif /* See strip.py */
 
 		/* Pairs with smp_store_release in homa_tx_copy_from_user. */
 		copied = smp_load_acquire(&rpc->msgout.copied_from_user);
@@ -710,6 +712,7 @@ void homa_xmit_data(struct homa_rpc *rpc)
 #endif /* See strip.py */
 	}
 
+#ifndef __STRIP__ /* See strip.py */
 	/* If the message has been fully transmitted, must clean up info
 	 * related to active messages (there could still be packets queued
 	 * in homa_qdisc, but their high SRPT priority will get them out soon).
@@ -717,8 +720,10 @@ void homa_xmit_data(struct homa_rpc *rpc)
 	if (READ_ONCE(rpc->msgout.active) &&
 	    rpc->msgout.next_xmit_offset >= rpc->msgout.length)
 		homa_tx_active_cleanup(rpc);
+#endif /* See strip.py */
 }
 
+#ifndef __STRIP__ /* See strip.py */
 /**
  * homa_tx_precedes() - Determine which of two RPCs has higher SRPT
  * priority for transmission (ties go to the older message).
@@ -867,6 +872,7 @@ void homa_tx_activate_worker(struct work_struct *work)
 		homa_rpc_put(rpc);
 	}
 }
+#endif /* See strip.py */
 
 /**
  * homa_resend_data() - This function is invoked as part of handling RESEND

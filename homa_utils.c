@@ -32,8 +32,8 @@ int homa_init(struct homa *homa)
 	homa->link_mbps = 25000;
 	spin_lock_init(&homa->tx_lock);
 	INIT_LIST_HEAD(&homa->tx_inactive_rpcs);
-	INIT_WORK(&homa->tx_activate_work, homa_tx_activate_worker);
 #ifndef __STRIP__ /* See strip.py */
+	INIT_WORK(&homa->tx_activate_work, homa_tx_activate_worker);
 	homa->qshared = homa_qdisc_shared_alloc();
 	if (IS_ERR(homa->qshared)) {
 		err = PTR_ERR(homa->qshared);
@@ -134,11 +134,11 @@ void homa_destroy(struct homa *homa)
 		homa->socktab = NULL;
 	}
 
+#ifndef __STRIP__ /* See strip.py */
 	/* Ending all RPCs (above) empties tx_inactive_rpcs, so
 	 * tx_activate_work can't be queued after this.
 	 */
 	cancel_work_sync(&homa->tx_activate_work);
-#ifndef __STRIP__ /* See strip.py */
 	if (homa->grant) {
 		homa_grant_free(homa->grant);
 		homa->grant = NULL;

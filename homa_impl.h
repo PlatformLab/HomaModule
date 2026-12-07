@@ -222,13 +222,13 @@ struct homa {
 	 */
 	struct list_head tx_inactive_rpcs;
 
+#ifndef __STRIP__ /* See strip.py */
 	/**
 	 * @tx_activate_work: Used to make messages in @tx_inactive_rpcs active
 	 * (and start their transmission) once there is room for them.
 	 */
 	struct work_struct tx_activate_work;
 
-#ifndef __STRIP__ /* See strip.py */
 	/**
 	 * @unsched_bytes: The number of bytes that may be sent in a
 	 * new message without receiving any grants. There used to be a
@@ -687,10 +687,6 @@ void     homa_timer(struct homa *homa);
 void     homa_timer_check_ack(struct homa_rpc *rpc);
 void     homa_timer_check_rpc(struct homa_rpc *rpc);
 int      homa_timer_main(void *transport);
-bool     homa_tx_activate(struct homa_rpc *rpc);
-void     homa_tx_activate_worker(struct work_struct *work);
-void     homa_tx_active_cleanup(struct homa_rpc *rpc);
-bool     homa_tx_precedes(struct homa_rpc *rpc1, struct homa_rpc *rpc2);
 int      homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 				bool xmit);
 struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end);
@@ -719,6 +715,10 @@ void     homa_prios_changed(struct homa *homa);
 int      homa_sysctl_softirq_cores(const struct ctl_table *table,
 				   int write, void *buffer, size_t *lenp,
 				   loff_t *ppos);
+bool     homa_tx_activate(struct homa_rpc *rpc);
+void     homa_tx_activate_worker(struct work_struct *work);
+void     homa_tx_active_cleanup(struct homa_rpc *rpc);
+bool     homa_tx_precedes(struct homa_rpc *rpc1, struct homa_rpc *rpc2);
 int      homa_unsched_priority(struct homa *homa, struct homa_peer *peer,
 			       int length);
 #else /* See strip.py */

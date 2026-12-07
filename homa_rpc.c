@@ -316,9 +316,8 @@ void homa_rpc_end(struct homa_rpc *rpc)
 	 */
 	if (rpc->msgin.length >= 0)
 		homa_grant_unmanage_rpc(rpc);
-#endif /* See strip.py */
-
 	homa_tx_active_cleanup(rpc);
+#endif /* See strip.py */
 
 	/* Unlink from all lists, so no-one will ever find this RPC again. */
 	homa_sock_lock(rpc->hsk);
