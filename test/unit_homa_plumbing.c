@@ -2205,3 +2205,23 @@ TEST_F(homa_plumbing, homa_sysctl_softirq_cores__read_tiny_buffer)
 	kfree(buffer);
 }
 #endif /* See strip.py */
+
+#ifndef __STRIP__ /* See strip.py */
+TEST_F(homa_plumbing, homa_dointvec__priority_map_out_of_range)
+{
+	int i;
+
+	for (i = 0; i < HOMA_MAX_PRIORITIES; i++)
+		self->homa.priority_map[i] = i;
+	EXPECT_EQ(EINVAL, -unit_sysctl(homa_dointvec, homa_ctl_table,
+				       "priority_map", 8));
+	EXPECT_EQ(EINVAL, -unit_sysctl(homa_dointvec, homa_ctl_table,
+				       "priority_map", -1));
+	EXPECT_EQ(0, self->homa.priority_map[0]);
+	EXPECT_EQ(1, self->homa.priority_map[1]);
+
+	EXPECT_EQ(0, unit_sysctl(homa_dointvec, homa_ctl_table,
+				 "priority_map", 7));
+	EXPECT_EQ(7, self->homa.priority_map[0]);
+}
+#endif /* See strip.py */

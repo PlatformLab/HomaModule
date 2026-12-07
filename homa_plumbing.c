@@ -1914,6 +1914,45 @@ __poll_t homa_poll(struct file *file, struct socket *sock,
 
 #ifndef __STRIP__ /* See strip.py */
 /**
+ * homa_dointvec_priority_map() - Handles writes to the priority_map sysctl.
+ * Its entries specify the 3 high-order bits of
+ * the DSCP field, so they must be in the range 0-7. The new values are
+ * parsed into a private copy and checked before any of them is stored, so
+ * other cores never see an invalid entry.
+ * @homa:     Overall information about the Homa transport.
+ * @table:    sysctl table entry for priority_map (its @data field is
+ *            ignored).
+ * @buffer:   Address in kernel space of the input data.
+ * @lenp:     Number of bytes in @buffer; updated by proc_dointvec.
+ * @ppos:     File pointer; updated by proc_dointvec.
+ *
+ * Return: 0 for success, nonzero for error (-EINVAL if a value is out of
+ *         range; priority_map is then unchanged).
+ */
+static int homa_dointvec_priority_map(struct homa *homa,
+				      const struct ctl_table *table,
+				      void *buffer, size_t *lenp, loff_t *ppos)
+{
+	int map[HOMA_MAX_PRIORITIES];
+	struct ctl_table table_copy;
+	int result, i;
+
+	memcpy(map, homa->priority_map, sizeof(map));
+	table_copy = *table;
+	table_copy.data = map;
+	result = proc_dointvec(&table_copy, 1, buffer, lenp, ppos);
+	if (result != 0)
+		return result;
+	for (i = 0; i < HOMA_MAX_PRIORITIES; i++) {
+		if (map[i] < 0 || map[i] >= HOMA_MAX_PRIORITIES)
+			return -EINVAL;
+	}
+	for (i = 0; i < HOMA_MAX_PRIORITIES; i++)
+		WRITE_ONCE(homa->priority_map[i], map[i]);
+	return 0;
+}
+
+/**
  * homa_dointvec() - This function is a wrapper around proc_dointvec. It is
  * invoked to read and write sysctl values and also update other values
  * that depend on the modified value.
@@ -1939,6 +1978,10 @@ int homa_dointvec(const struct ctl_table *table, int write,
 	 */
 	table_copy = *table;
 	table_copy.data = ((char *)homa) + (uintptr_t)table_copy.data;
+
+	if (write && table_copy.data == (void *)homa->priority_map)
+		return homa_dointvec_priority_map(homa, &table_copy, buffer,
+						  lenp, ppos);
 
 	result = proc_dointvec(&table_copy, write, buffer, lenp, ppos);
 	if (write) {
@@ -1973,7 +2016,7 @@ int homa_dointvec(const struct ctl_table *table, int write,
 			homa->num_priorities = HOMA_MAX_PRIORITIES;
 		if (homa->poll_usecs < 0)
 			homa->poll_usecs = 0;
-		/* priority_map:        no constraints */
+		/* priority_map:        see homa_dointvec_priority_map */
 		/* request_ack_ticks:   no constraints */
 		if (homa->resend_interval < 1)
 			homa->resend_interval = 1;
