@@ -250,6 +250,17 @@ TEST_F(homa_utils, homa_prios_changed__share_lowest_priority)
 	EXPECT_EQ(0x7fffffff, self->homa.unsched_cutoffs[0]);
 	EXPECT_EQ(0, self->homa.max_sched_prio);
 }
+
+TEST_F(homa_utils, homa_prios_changed__cutoff_version_wraps)
+{
+	self->homa.cutoff_version = 0xfffe;
+	homa_prios_changed(&self->homa);
+	EXPECT_EQ(0xffff, self->homa.cutoff_version);
+
+	/* 0 is skipped: it means "no cutoffs received yet". */
+	homa_prios_changed(&self->homa);
+	EXPECT_EQ(1, self->homa.cutoff_version);
+}
 #endif /* See strip.py */
 
 TEST_F(homa_utils, next_int_from_string__basics)

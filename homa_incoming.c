@@ -751,7 +751,7 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	}
 
 #ifndef __STRIP__ /* See strip.py */
-	if (ntohs(h->cutoff_version) != homa->cutoff_version) {
+	if (ntohs(h->cutoff_version) != (u16)homa->cutoff_version) {
 		/* The sender has out-of-date cutoffs. Note: we may need
 		 * to resend CUTOFFS packets if one gets lost, but we don't
 		 * want to send multiple CUTOFFS packets when a stream of

@@ -218,7 +218,13 @@ void homa_prios_changed(struct homa *homa)
 			break;
 		}
 	}
-	homa->cutoff_version++;
+	/* cutoff_version travels in a 16-bit field, so keep it in that
+	 * range; skip 0, which is the version of a peer that has never
+	 * received our cutoffs.
+	 */
+	homa->cutoff_version = (homa->cutoff_version + 1) & 0xffff;
+	if (homa->cutoff_version == 0)
+		homa->cutoff_version = 1;
 }
 #endif /* See strip.py */
 
