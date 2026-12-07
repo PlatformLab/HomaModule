@@ -36,6 +36,14 @@ public:
 	receiver(int fd, void *buf_regio);
 	~receiver();
 
+	/* Not copyable or movable: @hdr points into this object (at
+	 * @control and @source), and a copy would return the same bpages
+	 * to Homa twice when both objects are destroyed. Use a pointer
+	 * (e.g. std::unique_ptr) to share or store receivers.
+	 */
+	receiver(const receiver &) = delete;
+	receiver &operator=(const receiver &) = delete;
+
 	/**
 	 * homa::receiver::contiguous() - Return a count of the number
 	 * of contiguous bytes that are available in the current message
