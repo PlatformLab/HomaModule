@@ -350,7 +350,7 @@ struct ctl_table homa_ctl_table[] = {
 		.data		= OFFSET(priority_map),
 		.maxlen		= HOMA_MAX_PRIORITIES * sizeof(int),
 		.mode		= 0644,
-		.proc_handler	= homa_dointvec
+		.proc_handler	= homa_sysctl_priority_map
 	},
 	{
 		.procname	= "request_ack_ticks",
@@ -1983,7 +1983,7 @@ int homa_dointvec(const struct ctl_table *table, int write,
 			homa->num_priorities = HOMA_MAX_PRIORITIES;
 		if (homa->poll_usecs < 0)
 			homa->poll_usecs = 0;
-		/* priority_map:        no constraints */
+		/* priority_map:        handled by homa_dointvec_priority_map */
 		/* request_ack_ticks:   no constraints */
 		if (homa->resend_interval < 1)
 			homa->resend_interval = 1;
@@ -2058,6 +2058,41 @@ int homa_dointvec(const struct ctl_table *table, int write,
 		}
 	}
 	return result;
+}
+
+/**
+ * homa_sysctl_priority_map() - Handles sysctl ops on the priority map,
+ * validating write operations to ensure that priorities are valid.
+ * @table:    sysctl table describing value to be read or written.
+ * @write:    Nonzero means value is being written, 0 means read.
+ * @buffer:   Address in kernel space of the input/output data.
+ * @lenp:     Points to available space in buffer; must be modified to hold
+ *            number of bytes actually read or written.
+ * @ppos:     File pointer; must be incremented by number of bytes read
+ *            or written.
+ * Return: 0 for success, nonzero for error.
+ */
+ int homa_sysctl_priority_map(const struct ctl_table *table, int write,
+			      void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct homa *homa = homa_net(current->nsproxy->net_ns)->homa;
+	int map[HOMA_MAX_PRIORITIES];
+	struct ctl_table table_copy;
+	int result, i;
+
+	memcpy(map, homa->priority_map, sizeof(map));
+	table_copy = *table;
+	table_copy.data = map;
+	result = proc_dointvec(&table_copy, write, buffer, lenp, ppos);
+	if (result != 0 || !write)
+		return result;
+	for (i = 0; i < HOMA_MAX_PRIORITIES; i++) {
+		if (map[i] < 0 || map[i] >= HOMA_MAX_PRIORITIES)
+			return -EINVAL;
+	}
+	for (i = 0; i < HOMA_MAX_PRIORITIES; i++)
+		WRITE_ONCE(homa->priority_map[i], map[i]);
+	return 0;
 }
 
 /**

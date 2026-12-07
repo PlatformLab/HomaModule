@@ -712,6 +712,8 @@ void     homa_incoming_sysctl_changed(struct homa *homa);
 int      homa_ioc_abort(struct socket *sock, unsigned long arg);
 int      homa_message_in_init(struct homa_rpc *rpc, int length, int unsched);
 void     homa_prios_changed(struct homa *homa);
+int      homa_sysctl_priority_map(const struct ctl_table *table, int write,
+			          void *buffer, size_t *lenp, loff_t *ppos);
 int      homa_sysctl_softirq_cores(const struct ctl_table *table,
 				   int write, void *buffer, size_t *lenp,
 				   loff_t *ppos);

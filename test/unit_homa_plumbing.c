@@ -1992,6 +1992,29 @@ TEST_F(homa_plumbing, homa_dointvec__clamp_values)
 	EXPECT_EQ(1000, self->homa.wmem_max);
 }
 
+TEST_F(homa_plumbing, homa_sysctl_priority_map)
+{
+	int i;
+
+	for (i = 0; i < HOMA_MAX_PRIORITIES; i++)
+		self->homa.priority_map[i] = i;
+
+	/* First two calls: value is out of range. */
+	EXPECT_EQ(EINVAL, -unit_sysctl(homa_sysctl_priority_map, homa_ctl_table,
+				       "priority_map", 8));
+	EXPECT_EQ(0, self->homa.priority_map[0]);
+	EXPECT_EQ(1, self->homa.priority_map[1]);
+	EXPECT_EQ(EINVAL, -unit_sysctl(homa_sysctl_priority_map, homa_ctl_table,
+				       "priority_map", -1));
+	EXPECT_EQ(0, self->homa.priority_map[0]);
+	EXPECT_EQ(1, self->homa.priority_map[1]);
+
+	/* Third call: value is in range. */
+	EXPECT_EQ(0, unit_sysctl(homa_sysctl_priority_map, homa_ctl_table,
+				 "priority_map", 7));
+	EXPECT_EQ(7, self->homa.priority_map[0]);
+}
+
 TEST_F(homa_plumbing, homa_sysctl_softirq_cores__write_basics)
 {
 	struct homa_offload_core *offload_core;

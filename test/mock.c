@@ -253,7 +253,9 @@ bool mock_ipv6 = true;
 /* The value to use for mock_ipv6 in each test unless overridden. */
 bool mock_ipv6_default;
 
-/* Total number of bytes passed to kernel_write in the current test. */
+/* Total number of bytes passed to kernel_write in the most recent call
+ * in the current test.
+ */
 int mock_kernel_write_bytes;
 
 /* Information about priorities for outbound packets is appended to
