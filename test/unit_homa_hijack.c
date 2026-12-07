@@ -26,6 +26,20 @@ static struct sk_buff *unit_tcp6_gro_receive(struct list_head *held_list,
 	return NULL;
 }
 
+static struct sk_buff *hook_tcp_skb;
+static struct list_head *hook_held_list;
+static void gro_during_unhook_hook(char *id)
+{
+	if (strcmp(id, "synchronize_net") != 0 || !hook_tcp_skb)
+		return;
+
+	/* GRO on another core that fetched the hook before it was removed
+	 * must still reach TCP.
+	 */
+	homa_hijack_gro_receive(hook_held_list, hook_tcp_skb);
+	hook_tcp_skb = NULL;
+}
+
 FIXTURE(homa_hijack)
 {
 	struct homa homa;
@@ -96,6 +110,27 @@ TEST_F(homa_hijack, homa_hijack_init)
 		  inet_offloads[IPPROTO_TCP]->callbacks.gro_receive);
 	EXPECT_EQ(&unit_tcp6_gro_receive,
 		  inet6_offloads[IPPROTO_TCP]->callbacks.gro_receive);
+}
+
+TEST_F(homa_hijack, homa_hijack_end__gro_in_progress)
+{
+	struct homa_common_hdr *h;
+	struct sk_buff *skb;
+
+	mock_ipv6 = false;
+	homa_hijack_init();
+	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip,
+			     &self->header.common, 1400, 0);
+	h = (struct homa_common_hdr *)skb_transport_header(skb);
+	h->flags = 0;
+	hook_tcp_skb = skb;
+	hook_held_list = &self->empty_list;
+	unit_hook_register(gro_during_unhook_hook);
+
+	homa_hijack_end();
+	EXPECT_EQ(NULL, hook_tcp_skb);
+	EXPECT_STREQ("test_tcp_gro_receive", unit_log_get());
+	kfree_skb(skb);
 }
 
 TEST_F(homa_hijack, homa_hijack_gro_receive__pass_to_tcp_ipv4)

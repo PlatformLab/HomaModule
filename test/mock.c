@@ -1900,6 +1900,11 @@ int sock_wake_async(struct socket_wq *wq, int how, int band)
 void synchronize_rcu(void)
 {}
 
+void synchronize_net(void)
+{
+	UNIT_HOOK("synchronize_net");
+}
+
 void __tasklet_hi_schedule(struct tasklet_struct *t)
 {}
 
