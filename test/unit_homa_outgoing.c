@@ -1597,3 +1597,32 @@ TEST_F(homa_outgoing, homa_tx_skb_send__priority_mapped_once)
 	EXPECT_EQ(1, homa_metrics_per_cpu()->priority_packets[2]);
 }
 #endif /* See strip.py */
+
+#ifndef __STRIP__ /* See strip.py */
+TEST_F(homa_outgoing, homa_tx_skb_send__ipv4_tos_not_stored_in_socket)
+{
+	struct homa_rpc *crpc;
+	u32 end;
+
+	mock_ipv6 = false;
+	unit_sock_destroy(&self->hsk);
+	mock_sock_init(&self->hsk, self->hnet, self->client_port);
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 20000, 100);
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.max_gso_segs = 1;
+	crpc->msgout.granted = 10000;
+	crpc->msgout.priority = 5;
+	crpc->msgout.next_xmit_offset = 1500;
+	self->hsk.inet.tos = 0;
+	mock_clear_xmit_prios();
+
+	homa_rpc_lock(crpc);
+	end = 2000;
+	homa_tx_skb_send(crpc, 1500, &end);
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("5", mock_xmit_prios);
+	EXPECT_EQ(0, self->hsk.inet.tos);
+}
+#endif /* See strip.py */
