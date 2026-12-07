@@ -456,7 +456,7 @@ void homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	} else {
 		priority = rpc->msgout.priority;
 	}
-	priority = rpc->hsk->homa->priority_map[priority];
+	/* Note: homa_route_xmit maps priority through priority_map. */
 #endif /* See strip.py */
 #ifndef __UPSTREAM__ /* See strip.py */
 	h = (struct homa_data_hdr *)skb_transport_header(skb);

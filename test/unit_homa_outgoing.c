@@ -1568,3 +1568,32 @@ TEST_F(homa_outgoing, homa_rpc_tx_end)
         homa_qdisc_qdev_put(qdev);
 }
 #endif /* See strip.py */
+
+#ifndef __STRIP__ /* See strip.py */
+TEST_F(homa_outgoing, homa_tx_skb_send__priority_mapped_once)
+{
+	struct homa_rpc *crpc;
+	u32 end;
+	int i;
+
+	for (i = 0; i < HOMA_MAX_PRIORITIES; i++)
+		self->homa.priority_map[i] = (i + 1) % HOMA_MAX_PRIORITIES;
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 20000, 100);
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.max_gso_segs = 1;
+	crpc->msgout.granted = 10000;
+	crpc->msgout.priority = 2;
+	crpc->msgout.next_xmit_offset = 1500;
+	mock_xmit_log_verbose = 1;
+	mock_clear_xmit_prios();
+
+	homa_rpc_lock(crpc);
+	end = 2000;
+	homa_tx_skb_send(crpc, 1500, &end);
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("3", mock_xmit_prios);
+	EXPECT_EQ(1, homa_metrics_per_cpu()->priority_packets[2]);
+}
+#endif /* See strip.py */
