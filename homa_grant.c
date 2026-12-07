@@ -865,7 +865,10 @@ void homa_grant_try_send(struct homa_grant *grant, struct homa_rpc *rpc,
 	homa_grant_check_fifo(grant, rpc);
 
 needy:
-	if (!fully_granted)
+	/* homa_grant_send and homa_grant_check_fifo may have released the
+	 * RPC lock, so the RPC may no longer be in active_rpcs.
+	 */
+	if (!fully_granted && rpc->msgin.active_ix >= 0)
 		set_bit(rpc->msgin.active_ix, &grant->needy_active);
 }
 
