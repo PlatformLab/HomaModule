@@ -3213,3 +3213,16 @@ void *mock_vmalloc(size_t size)
 	unit_hash_set(vmallocs_in_use, block, "used");
 	return block;
 }
+
+int scnprintf(char *buf, size_t size, const char *fmt, ...)
+{
+	va_list args;
+	int i;
+
+	va_start(args, fmt);
+	i = vsnprintf(buf, size, fmt, args);
+	va_end(args);
+	if (i < (int)size)
+		return i;
+	return size ? size - 1 : 0;
+}
