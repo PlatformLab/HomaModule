@@ -185,6 +185,7 @@ void test_fill_memory(int fd, const sockaddr_in_union *dest, char *request)
 	init_sendmsg_hdrs(&msghdr, &homa_args, &iov, 1, &dest->sa,
 			  sockaddr_size(&dest->sa));
 	for (int i = 1; i <= count; i++) {
+		homa_args.id = 0;
 		status = sendmsg(fd, &msghdr, 0);
 		if (status < 0) {
 			printf("Error in sendmsg: %s\n",

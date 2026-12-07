@@ -98,7 +98,7 @@ TEST_F(homa_timer, homa_timer_check_rpc__all_granted_bytes_received)
 	homa_timer_check_rpc(crpc);
 	homa_rpc_unlock(crpc);
 	EXPECT_EQ(0, crpc->silent_ticks);
-	EXPECT_STREQ("", unit_log_get());
+	EXPECT_STREQ("xmit BUSY", unit_log_get());
 }
 #endif /* See strip.py */
 TEST_F(homa_timer, homa_timer_check_rpc__no_buffer_space)
@@ -118,7 +118,7 @@ TEST_F(homa_timer, homa_timer_check_rpc__no_buffer_space)
 	homa_timer_check_rpc(crpc);
 	homa_rpc_unlock(crpc);
 	EXPECT_EQ(0, crpc->silent_ticks);
-	EXPECT_STREQ("", unit_log_get());
+	EXPECT_STREQ("xmit BUSY", unit_log_get());
 }
 TEST_F(homa_timer, homa_timer_check_rpc__granted_bytes_not_sent)
 {
@@ -136,6 +136,38 @@ TEST_F(homa_timer, homa_timer_check_rpc__granted_bytes_not_sent)
 	EXPECT_EQ(0, crpc->silent_ticks);
 	EXPECT_STREQ("", unit_log_get());
 }
+#ifndef __STRIP__ /* See strip.py */
+TEST_F(homa_timer, homa_timer_check_rpc__server_waiting_for_grants)
+{
+	struct homa_rpc *srpc;
+
+	srpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->client_port,
+			       self->server_id, 100, 10000);
+	ASSERT_NE(NULL, srpc);
+	srpc->msgout.next_xmit_offset = 5000;
+	srpc->msgout.granted = 5000;
+	unit_log_clear();
+	homa_rpc_lock(srpc);
+
+	/* First call: not timed out yet. */
+	srpc->silent_ticks = self->homa.timeout_ticks - 1;
+	homa_timer_check_rpc(srpc);
+	EXPECT_EQ(self->homa.timeout_ticks - 1, srpc->silent_ticks);
+	EXPECT_EQ(RPC_OUTGOING, srpc->state);
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_EQ(0, homa_metrics_per_cpu()->rpc_timeouts);
+
+	/* Second call: timeout. */
+	srpc->silent_ticks = self->homa.timeout_ticks;
+	homa_timer_check_rpc(srpc);
+	EXPECT_EQ(RPC_DEAD, srpc->state);
+	EXPECT_STREQ("homa_rpc_end invoked", unit_log_get());
+	EXPECT_EQ(1, homa_metrics_per_cpu()->rpc_timeouts);
+
+	homa_rpc_unlock(srpc);
+}
+#endif /* See strip.py */
 TEST_F(homa_timer, homa_timer_check_rpc__dont_check_acks_if_server_response_not_transmitted)
 {
 	struct homa_rpc *srpc;
@@ -202,29 +234,6 @@ TEST_F(homa_timer, homa_timer_check_rpc__server_processing_request)
 	EXPECT_EQ(0, srpc->silent_ticks);
 	EXPECT_STREQ("", unit_log_get());
 }
-TEST_F(homa_timer, homa_timer_check_rpc__timeout)
-{
-	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
-			UNIT_RCVD_ONE_PKT, self->client_ip, self->server_ip,
-			self->server_port, self->client_id, 200, 10000);
-
-	ASSERT_NE(NULL, crpc);
-	unit_log_clear();
-	crpc->silent_ticks = self->homa.timeout_ticks-1;
-	homa_rpc_lock(crpc);
-	homa_timer_check_rpc(crpc);
-#ifndef __STRIP__ /* See strip.py */
-	EXPECT_EQ(0, homa_metrics_per_cpu()->rpc_timeouts);
-#endif /* See strip.py */
-	EXPECT_EQ(0, crpc->error);
-	crpc->silent_ticks = self->homa.timeout_ticks;
-	homa_timer_check_rpc(crpc);
-	homa_rpc_unlock(crpc);
-#ifndef __STRIP__ /* See strip.py */
-	EXPECT_EQ(1, homa_metrics_per_cpu()->rpc_timeouts);
-#endif /* See strip.py */
-	EXPECT_EQ(ETIMEDOUT, -crpc->error);
-}
 TEST_F(homa_timer, homa_timer_check_rpc__request_retransmission)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
@@ -272,6 +281,89 @@ TEST_F(homa_timer, homa_timer_check_rpc__request_retransmission)
 #else /* See strip.py */
 	EXPECT_STREQ("xmit RESEND 1400, 8600", unit_log_get());
 #endif /* See strip.py */
+}
+TEST_F(homa_timer, homa_timer_check_rpc__withholding_busy_only_every_resend_interval)
+{
+	struct homa_rpc *crpc;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 100, 5000);
+	ASSERT_NE(NULL, crpc);
+	homa_pool_free_bufs(crpc->hsk->buffer_pool, crpc->msgin.num_bpages,
+			    crpc->msgin.bpage_offsets);
+	crpc->msgin.num_bpages = 0;
+	self->homa.resend_interval = 3;
+	unit_log_clear();
+	homa_rpc_lock(crpc);
+
+	self->homa.timer_ticks = 100;
+	homa_timer_check_rpc(crpc);
+	EXPECT_STREQ("", unit_log_get());
+
+	self->homa.timer_ticks = 102;
+	homa_timer_check_rpc(crpc);
+	EXPECT_STREQ("xmit BUSY", unit_log_get());
+
+	homa_rpc_unlock(crpc);
+}
+TEST_F(homa_timer, homa_timer_check_rpc__withholding_no_busy_from_server)
+{
+	struct homa_rpc *srpc;
+
+	srpc = unit_server_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, self->client_ip,
+			       self->server_ip, self->client_port,
+			       self->server_id, 5000, 100);
+	ASSERT_NE(NULL, srpc);
+	homa_pool_free_bufs(srpc->hsk->buffer_pool, srpc->msgin.num_bpages,
+			    srpc->msgin.bpage_offsets);
+	srpc->msgin.num_bpages = 0;
+	unit_log_clear();
+	homa_rpc_lock(srpc);
+	homa_timer_check_rpc(srpc);
+	homa_rpc_unlock(srpc);
+	EXPECT_STREQ("", unit_log_get());
+}
+TEST_F(homa_timer, homa_timer_check_rpc__withholding_no_busy_if_message_complete)
+{
+	struct homa_rpc *crpc;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 100, 5000);
+	ASSERT_NE(NULL, crpc);
+	homa_pool_free_bufs(crpc->hsk->buffer_pool, crpc->msgin.num_bpages,
+			    crpc->msgin.bpage_offsets);
+	crpc->msgin.num_bpages = 0;
+	crpc->msgin.bytes_remaining = 0;
+	unit_log_clear();
+	homa_rpc_lock(crpc);
+	homa_timer_check_rpc(crpc);
+	homa_rpc_unlock(crpc);
+	EXPECT_STREQ("", unit_log_get());
+}
+TEST_F(homa_timer, homa_timer_check_rpc__timeout)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_RCVD_ONE_PKT, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 200, 10000);
+
+	ASSERT_NE(NULL, crpc);
+	unit_log_clear();
+	crpc->silent_ticks = self->homa.timeout_ticks-1;
+	homa_rpc_lock(crpc);
+	homa_timer_check_rpc(crpc);
+#ifndef __STRIP__ /* See strip.py */
+	EXPECT_EQ(0, homa_metrics_per_cpu()->rpc_timeouts);
+#endif /* See strip.py */
+	EXPECT_EQ(0, crpc->error);
+	crpc->silent_ticks = self->homa.timeout_ticks;
+	homa_timer_check_rpc(crpc);
+	homa_rpc_unlock(crpc);
+#ifndef __STRIP__ /* See strip.py */
+	EXPECT_EQ(1, homa_metrics_per_cpu()->rpc_timeouts);
+#endif /* See strip.py */
+	EXPECT_EQ(ETIMEDOUT, -crpc->error);
 }
 
 TEST_F(homa_timer, homa_timer__basics)

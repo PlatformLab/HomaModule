@@ -195,6 +195,13 @@ TEST_F(homa_outgoing, homa_message_out_init__max_gso_segs)
 	EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
 	EXPECT_EQ(1, crpc->msgout.max_gso_segs);
 
+	/* Fifth call: GSO size smaller than header overhead. */
+	mock_devices[0].gso_max_segs = 10;
+	self->homa.max_gso_size = 100000;
+	mock_devices[0].gso_max_size = 20;
+	EXPECT_EQ(0, homa_message_out_init(crpc, 10000));
+	EXPECT_EQ(1, crpc->msgout.max_gso_segs);
+
 	homa_rpc_unlock(crpc);
 }
 
@@ -386,21 +393,6 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__basics)
 	EXPECT_EQ(1400, ntohl(h->seg.offset));
 	kfree_skb(skb);
 }
-TEST_F(homa_outgoing, homa_tx_skb_alloc__invalid_offset)
-{
-	struct homa_rpc *crpc;
-	struct sk_buff *skb;
-	u32 end;
-
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			       self->server_ip, self->server_port,
-			       self->client_id, 100, 100);
-	ASSERT_NE(NULL, crpc);
-
-	end = 10000;
-	skb = homa_tx_skb_alloc(crpc, 100, &end);
-	EXPECT_EQ(EINVAL, -PTR_ERR(skb));
-}
 TEST_F(homa_outgoing, homa_tx_skb_alloc__round_end_down_to_msg_length)
 {
 	struct homa_rpc *crpc;
@@ -423,6 +415,22 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__round_end_down_to_msg_length)
 		     IF_NO_STRIP(", incoming 100"),
 		     homa_print_packet(skb, buffer, sizeof(buffer)));
 	kfree_skb(skb);
+}
+TEST_F(homa_outgoing, homa_tx_skb_alloc__invalid_offset)
+{
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+	u32 end;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 100, 100);
+	ASSERT_NE(NULL, crpc);
+
+	end = 10000;
+	skb = homa_tx_skb_alloc(crpc, 100, &end);
+	EXPECT_EQ(EINVAL, -PTR_ERR(skb));
+	EXPECT_EQ(100, end);
 }
 TEST_F(homa_outgoing, homa_tx_skb_alloc__find_starting_point)
 {
@@ -495,7 +503,6 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__reuse_fragment_hint)
 		  skb_frag_page(&skb_shinfo(skb)->frags[0]));
 	kfree_skb(skb);
 }
-
 TEST_F(homa_outgoing, homa_tx_skb_alloc__compute_num_segs)
 {
 	struct homa_rpc *crpc;
@@ -524,6 +531,24 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__compute_num_segs)
 		ASSERT_EQ(0, -PTR_ERR(skb));
 	EXPECT_EQ(5600, end);
 	kfree_skb(skb);
+}
+TEST_F(homa_outgoing, homa_tx_skb_alloc__error_in_homa_skb_alloc)
+{
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+	u32 end;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 6000, 100);
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.max_gso_segs = 10;
+	mock_alloc_skb_errors = 1;
+
+	end = 4201;
+	skb = homa_tx_skb_alloc(crpc, 1500, &end);
+	EXPECT_EQ(ENOMEM, -PTR_ERR(skb));
+	EXPECT_EQ(5600, end);
 }
 #ifndef __STRIP__ /* See strip.py */
 TEST_F(homa_outgoing, homa_tx_skb_alloc__allocation_metrics)
@@ -831,30 +856,6 @@ TEST_F(homa_outgoing, homa_tx_skb_alloc__gso_force_software)
 	kfree_skb(skb);
 }
 #endif /* See strip.py */
-TEST_F(homa_outgoing, homa_tx_skb_alloc__homa_info_fields)
-{
-	struct homa_skb_info *homa_info;
-	struct homa_rpc *crpc;
-	struct sk_buff *skb;
-	u32 end;
-
-	mock_no_high_order_pages = true;
-	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
-			       self->server_ip, self->server_port,
-			       self->client_id, 5000, 100);
-	ASSERT_NE(NULL, crpc);
-	crpc->msgout.max_gso_segs = 3;
-
-	end = 5000;
-	skb = homa_tx_skb_alloc(crpc, 1500, &end);
-	if (IS_ERR(skb))
-		EXPECT_EQ(0, -PTR_ERR(skb));
-	EXPECT_EQ(5000, end);
-	homa_info = homa_get_skb_info(skb);
-	EXPECT_EQ(3600, homa_info->data_bytes);
-	EXPECT_EQ(0, homa_info->dont_defer);
-	kfree_skb(skb);
-}
 
 TEST_F(homa_outgoing, homa_tx_skb_send__basics)
 {
@@ -870,8 +871,30 @@ TEST_F(homa_outgoing, homa_tx_skb_send__basics)
 
 	homa_rpc_lock(crpc);
 	end = 2000;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 1500, &end));
+	homa_tx_skb_send(crpc, 1500, &end);
 	EXPECT_STREQ("xmit DATA 1400@1400", unit_log_get());
+	homa_rpc_unlock(crpc);
+}
+TEST_F(homa_outgoing, homa_tx_skb_send__skb_alloc_error)
+{
+	struct homa_rpc *crpc;
+	u32 end;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 5000, 100);
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.max_gso_segs = 1;
+	mock_alloc_skb_errors = 1;
+	unit_log_clear();
+
+	homa_rpc_lock(crpc);
+	end = 2000;
+	homa_tx_skb_send(crpc, 1500, &end);
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_EQ(2800, end);
+	EXPECT_EQ(2800, crpc->msgout.next_xmit_offset);
+	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->data_xmit_errors));
 	homa_rpc_unlock(crpc);
 }
 TEST_F(homa_outgoing, homa_tx_skb_send__update_next_xmit_offset)
@@ -889,7 +912,7 @@ TEST_F(homa_outgoing, homa_tx_skb_send__update_next_xmit_offset)
 
 	/* First call updates next_xmit_offset. */
 	end = 4100;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 4000, &end));
+	homa_tx_skb_send(crpc, 4000, &end);
 	EXPECT_STREQ("xmit DATA 1400@2800", unit_log_get());
 	EXPECT_EQ(4200, crpc->msgout.next_xmit_offset);
 	EXPECT_EQ(4200, end);
@@ -897,7 +920,7 @@ TEST_F(homa_outgoing, homa_tx_skb_send__update_next_xmit_offset)
 	/* Second call doesn't update next_xmit_offset. */
 	unit_log_clear();
 	end = 2100;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 2000, &end));
+	homa_tx_skb_send(crpc, 2000, &end);
 	EXPECT_STREQ("xmit DATA retrans 1400@1400", unit_log_get());
 	EXPECT_EQ(4200, crpc->msgout.next_xmit_offset);
 	EXPECT_EQ(2800, end);
@@ -924,14 +947,36 @@ TEST_F(homa_outgoing, homa_tx_skb_send__priorities)
 	/* First packet uses retransmit priority.*/
 	homa_rpc_lock(crpc);
 	end = 100;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 0, &end));
+	homa_tx_skb_send(crpc, 0, &end);
 	EXPECT_STREQ("3", mock_xmit_prios);
 
 	/* Second packet uses msgout.priority.*/
 	mock_clear_xmit_prios();
 	end = 2000;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 1500, &end));
+	homa_tx_skb_send(crpc, 1500, &end);
 	EXPECT_STREQ("2", mock_xmit_prios);
+	homa_rpc_unlock(crpc);
+}
+TEST_F(homa_outgoing, homa_tx_skb_send__route_validate_error)
+{
+	struct homa_rpc *crpc;
+	u32 end;
+
+	crpc = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+			       self->server_ip, self->server_port,
+			       self->client_id, 5000, 100);
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.max_gso_segs = 1;
+	mock_dst_check_errors = 1;
+	mock_kmalloc_errors = 1;
+	unit_log_clear();
+
+	homa_rpc_lock(crpc);
+	end = 2000;
+	homa_tx_skb_send(crpc, 1500, &end);
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_EQ(2800, crpc->msgout.next_xmit_offset);
+	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->data_xmit_errors));
 	homa_rpc_unlock(crpc);
 }
 TEST_F(homa_outgoing, homa_tx_skb_send__metrics)
@@ -948,7 +993,7 @@ TEST_F(homa_outgoing, homa_tx_skb_send__metrics)
 
 	homa_rpc_lock(crpc);
 	end = 2000;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 1500, &end));
+	homa_tx_skb_send(crpc, 1500, &end);
 	EXPECT_EQ(1, homa_metrics_per_cpu()->packets_sent[0]);
 	EXPECT_EQ(1456, homa_metrics_per_cpu()->priority_bytes[6]);
 	EXPECT_EQ(1, homa_metrics_per_cpu()->priority_packets[6]);
@@ -974,7 +1019,7 @@ TEST_F(homa_outgoing, homa_tx_skb_send__ipv4_call_homa_hijack_set_hdr)
 
 	homa_rpc_lock(crpc);
 	end = 2000;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 1500, &end));
+	homa_tx_skb_send(crpc, 1500, &end);
 	EXPECT_STREQ("xmit DATA 1400@1400; hijack checksum 444, flags 0x6",
 		     unit_log_get());
 	homa_rpc_unlock(crpc);
@@ -999,7 +1044,7 @@ TEST_F(homa_outgoing, homa_tx_skb_send__ipv4_transmit_error)
 
 	homa_rpc_lock(crpc);
 	end = 2000;
-	EXPECT_EQ(ENETDOWN, -homa_tx_skb_send(crpc, 1500, &end));
+	homa_tx_skb_send(crpc, 1500, &end);
 	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->data_xmit_errors));
 	homa_rpc_unlock(crpc);
 }
@@ -1021,7 +1066,7 @@ TEST_F(homa_outgoing, homa_tx_skb_send__ipv6_call_homa_hijack_set_hdr)
 
 	homa_rpc_lock(crpc);
 	end = 2000;
-	EXPECT_EQ(0, homa_tx_skb_send(crpc, 1500, &end));
+	homa_tx_skb_send(crpc, 1500, &end);
 	EXPECT_STREQ("xmit DATA 1400@1400; hijack checksum 666, flags 0x6",
 		     unit_log_get());
 	homa_rpc_unlock(crpc);
@@ -1044,7 +1089,7 @@ TEST_F(homa_outgoing, homa_tx_skb_send__ipv6_transmit_error)
 
 	homa_rpc_lock(crpc);
 	end = 2000;
-	EXPECT_EQ(ENETDOWN, -homa_tx_skb_send(crpc, 1500, &end));
+	homa_tx_skb_send(crpc, 1500, &end);
 	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->data_xmit_errors));
 	homa_rpc_unlock(crpc);
 }
@@ -1387,19 +1432,21 @@ TEST_F(homa_outgoing, homa_xmit_data__send_short_packet_for_unscheduled)
 	homa_rpc_unlock(crpc);
 }
 #endif /* See strip.py */
-TEST_F(homa_outgoing, homa_xmit_data__stop_because_of_error_in_homa_tx_skb_send)
+TEST_F(homa_outgoing, homa_xmit_data__continue_after_error_in_homa_tx_skb_send)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
 			UNIT_OUTGOING, self->client_ip, self->server_ip,
 			self->server_port, self->client_id, 6000, 1000);
 
-	/* This test will loop forever if there is no error check. */
 	unit_log_clear();
-	mock_alloc_skb_errors = -1;
+	mock_alloc_skb_errors = 1;
 	homa_rpc_lock(crpc);
 	homa_xmit_data(crpc);
 	homa_rpc_unlock(crpc);
-	EXPECT_STREQ("", unit_log_get());
+	EXPECT_STREQ("xmit DATA 1400@1400; xmit DATA 1400@2800; "
+		     "xmit DATA 1400@4200; xmit DATA 400@5600",
+		     unit_log_get());
+	EXPECT_EQ(6000, crpc->msgout.next_xmit_offset);
 }
 #ifndef __STRIP__ /* See strip.py */
 TEST_F(homa_outgoing, homa_xmit_data__metrics_for_client_rpc)
@@ -1452,7 +1499,7 @@ TEST_F(homa_outgoing, homa_resend_data__basics)
 	unit_log_clear();
 
 	homa_rpc_lock(crpc);
-	EXPECT_EQ(0, -homa_resend_data(crpc, 7100, 10000));
+	homa_resend_data(crpc, 7100, 10000);
 	EXPECT_STREQ("xmit DATA 1400@7000; "
 		     "xmit DATA 1400@8400; "
 		     "xmit DATA 1400@9800", unit_log_get());
@@ -1460,7 +1507,7 @@ TEST_F(homa_outgoing, homa_resend_data__basics)
 	homa_rpc_unlock(crpc);
 }
 #ifndef __STRIP__ /* See strip.py */
-TEST_F(homa_outgoing, homa_resend_data__error)
+TEST_F(homa_outgoing, homa_resend_data__continue_after_error)
 {
 	struct homa_rpc *crpc;
 
@@ -1471,16 +1518,16 @@ TEST_F(homa_outgoing, homa_resend_data__error)
 	mock_ip_queue_xmit_errors = 2;
 
 	homa_rpc_lock(crpc);
-	EXPECT_EQ(ENETDOWN, -homa_resend_data(crpc, 7100, 10000));
-	EXPECT_STREQ("xmit DATA 1400@7000", unit_log_get());
-	IF_NO_STRIP(EXPECT_EQ(1, homa_metrics_per_cpu()->resent_packets));
+	homa_resend_data(crpc, 7100, 10000);
+	EXPECT_STREQ("xmit DATA 1400@7000; xmit DATA 1400@9800",
+		     unit_log_get());
+	IF_NO_STRIP(EXPECT_EQ(3, homa_metrics_per_cpu()->resent_packets));
 	homa_rpc_unlock(crpc);
 }
 
 TEST_F(homa_outgoing, homa_rpc_tx_end)
 {
 	struct homa_qdisc_dev *qdev;
-	struct homa_skb_info *info;
 	struct homa_data_hdr h;
 	struct homa_rpc *srpc;
 	struct sk_buff *skb;
@@ -1510,11 +1557,7 @@ TEST_F(homa_outgoing, homa_rpc_tx_end)
 	h.msg_length = htonl(srpc->msgout.length);
 	h.seg.offset = htonl(offset);
 	skb = mock_skb_alloc(self->server_ip, self->client_ip, &h.common,
-			     length + sizeof(struct homa_skb_info), 0);
-	info = homa_get_skb_info(skb);
-	info->data_bytes = length;
-	info->dont_defer = 0;
-	qdisc_skb_cb(skb)->pkt_len = length + 100;
+			     length, 0);
 
 	homa_qdisc_defer_homa(qdev, skb);
 	EXPECT_EQ(3000, homa_rpc_tx_end(srpc));

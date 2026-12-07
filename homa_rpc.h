@@ -93,7 +93,8 @@ struct homa_message_out {
 	 * @copied_from_user: Number of bytes of the message that have
 	 * been copied from user space into @frags. Used for lockless
 	 * communication between one core copying in data and another
-	 * core transmitting the data in skbs.
+	 * core transmitting the data in skbs, so must access with
+	 * smp_load_acquire and smp_store_release.
 	 */
 	int copied_from_user;
 
@@ -389,6 +390,8 @@ struct homa_rpc {
 	 * @route: Holds a dst_entry that can be used to route to the peer;
 	 * also provides indirect access to a homa_peer for the peer. This
 	 * value can change due to route invalidations, if RPC lock not held.
+	 * Code that reads this field without holding the RPC lock must use
+	 * READ_ONCE, and must be in an RCU read-side critical section.
 	 */
 	struct homa_route *route;
 
@@ -685,8 +688,11 @@ static inline bool homa_rpc_needs_attention(struct homa_rpc *rpc)
  */
 static inline bool homa_rpc_msgout_complete(struct homa_rpc *rpc)
 {
-	return rpc->msgout.length >= 0 &&
-	       rpc->msgout.copied_from_user == rpc->msgout.length;
+	int copied;
+
+	/* Pairs with smp_store_release in homa_tx_copy_from_user. */
+	copied = smp_load_acquire(&rpc->msgout.copied_from_user);
+	return rpc->msgout.length >= 0 && copied == rpc->msgout.length;
 }
 
 #endif /* _HOMA_RPC_H */

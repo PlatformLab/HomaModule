@@ -249,7 +249,11 @@ struct homa_sock {
 	 * @error_msg: Static string giving human-readable information about
 	 * the reason for the last error returned by a Homa kernel call.
 	 * Applications can fetch this with the HOMAIOCINFO ioctl to figure
-	 * out why a call failed.
+	 * out why a call failed. This field is intentionally unsynchronized:
+	 * if errors occur concurrently in different threads, the last
+	 * writer wins. However, all accesses must use READ_ONCE/WRITE_ONCE
+	 * (set it with homa_sock_set_msg) so that the compiler cannot tear
+	 * the pointer into multiple smaller loads or stores.
 	 */
 	char *error_msg;
 
@@ -527,6 +531,18 @@ static inline struct homa_sock *homa_sk(const struct sock *sk)
 static inline bool homa_sock_wmem_avl(struct homa_sock *hsk)
 {
 	return refcount_read(&hsk->sock.sk_wmem_alloc) < hsk->sock.sk_sndbuf;
+}
+
+/**
+ * homa_sock_set_msg() - Record information about the most recent error
+ * on a socket, for retrieval by applications via HOMAIOCINFO.
+ * @hsk:     Socket on which the error occurred.
+ * @msg:     Human-readable description of the error. Must be a static
+ *           string.
+ */
+static inline void homa_sock_set_msg(struct homa_sock *hsk, char *msg)
+{
+	WRITE_ONCE(hsk->error_msg, msg);
 }
 
 #endif /* _HOMA_SOCK_H */

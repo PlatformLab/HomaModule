@@ -184,8 +184,9 @@ int homa_sock_init(struct homa_sock *hsk)
 	struct homa_sock *other;
 	struct homa_net *hnet;
 	struct homa *homa;
-	int starting_port;
+	int abort_count;
 	int result = 0;
+	u16 port;
 	int i;
 
 	hnet = (struct homa_net *)net_generic(sock_net(&hsk->sock),
@@ -212,7 +213,7 @@ int homa_sock_init(struct homa_sock *hsk)
 	hsk->shutdown = false;
 	hsk->ip_header_length = (hsk->inet.sk.sk_family == AF_INET) ?
 				sizeof(struct iphdr) : sizeof(struct ipv6hdr);
-	hsk->error_msg = "no error";
+	homa_sock_set_msg(hsk, "no error");
 	spin_lock_init(&hsk->lock);
 	atomic_set(&hsk->protect_count, 0);
 	INIT_LIST_HEAD(&hsk->active_rpcs);
@@ -251,16 +252,22 @@ int homa_sock_init(struct homa_sock *hsk)
 	 * no other socket chooses the same port.
 	 */
 	spin_lock_bh(&socktab->write_lock);
-	starting_port = hnet->prev_default_port;
+#ifdef __UNIT_TEST__
+	abort_count = 2;
+#else
+	abort_count = HOMA_NUM_DEFAULT_PORTS;
+#endif
+	port = hnet->prev_default_port;
 	while (1) {
-		hnet->prev_default_port++;
-		if (hnet->prev_default_port < HOMA_MIN_DEFAULT_PORT)
-			hnet->prev_default_port = HOMA_MIN_DEFAULT_PORT;
-		other = homa_sock_find(hnet, hnet->prev_default_port);
+		port++;
+		if (port < HOMA_MIN_DEFAULT_PORT)
+			port = HOMA_MIN_DEFAULT_PORT;
+		other = homa_sock_find(hnet, port);
 		if (!other)
 			break;
 		sock_put(&other->sock);
-		if (hnet->prev_default_port == starting_port) {
+		abort_count--;
+		if (abort_count <= 0) {
 			spin_unlock_bh(&socktab->write_lock);
 			result = -EADDRNOTAVAIL;
 			goto error;
@@ -269,7 +276,8 @@ int homa_sock_init(struct homa_sock *hsk)
 		cond_resched();
 		spin_lock_bh(&socktab->write_lock);
 	}
-	result = homa_sock_link(hsk, hnet->prev_default_port);
+	result = homa_sock_link(hsk, port);
+	hnet->prev_default_port = port;
 	spin_unlock_bh(&socktab->write_lock);
 	if (result == 0) {
 		hsk->saved_destruct = hsk->sock.sk_destruct;
@@ -506,13 +514,13 @@ int homa_sock_bind(struct homa_net *hnet, struct homa_sock *hsk,
 	if (port == 0)
 		return result;
 	if (port >= HOMA_MIN_DEFAULT_PORT) {
-		hsk->error_msg = "port number invalid: in the automatically assigned range";
+		homa_sock_set_msg(hsk, "port number invalid: in the automatically assigned range");
 		return -EINVAL;
 	}
 	homa_sock_lock(hsk);
 	spin_lock_bh(&socktab->write_lock);
 	if (hsk->shutdown) {
-		hsk->error_msg = "socket has been shut down";
+		homa_sock_set_msg(hsk, "socket has been shut down");
 		result = -ESHUTDOWN;
 		goto done;
 	}
@@ -521,7 +529,7 @@ int homa_sock_bind(struct homa_net *hnet, struct homa_sock *hsk,
 	if (owner) {
 		sock_put(&owner->sock);
 		if (owner != hsk) {
-			hsk->error_msg = "requested port number is already in use";
+			homa_sock_set_msg(hsk, "requested port number is already in use");
 			result = -EADDRINUSE;
 		}
 		goto done;

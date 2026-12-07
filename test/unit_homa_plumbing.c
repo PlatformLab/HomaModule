@@ -574,16 +574,16 @@ TEST_F(homa_plumbing, homa_ioc_info__error_msg)
 	EXPECT_STREQ("no error", hinfo.error_msg);
 
 	/* Second call: there is a message. */
-	self->hsk.error_msg = "Sample error message";
+	homa_sock_set_msg(&self->hsk, "Sample error message");
 	EXPECT_EQ(0, -homa_ioc_info(self->hsk.sock.sk_socket,
 				    (unsigned long) &hinfo));
 	EXPECT_STREQ("Sample error message", hinfo.error_msg);
 
 	/* Third call: the message is too long. */
-	self->hsk.error_msg = "This message is very long; "
-			"a lot longer than you might think; "
-			"so long that it exceeds the available space "
-			"for storing message in struct homa_info";
+	homa_sock_set_msg(&self->hsk, "This message is very long; a lot longer "
+				      "than you might think; so long that it "
+				      "exceeds the available space for storing "
+				      "messages in struct homa_info");
 	EXPECT_EQ(0, -homa_ioc_info(self->hsk.sock.sk_socket,
 				    (unsigned long) &hinfo));
 	EXPECT_EQ(HOMA_ERROR_MSG_SIZE - 1, strlen(hinfo.error_msg));
@@ -665,7 +665,7 @@ TEST_F(homa_plumbing, homa_ioctl__HOMAIOCINFO)
 	struct homa_info hinfo;
 
 	hinfo.rpc_info = (__u64)(uintptr_t)NULL;
-	self->hsk.error_msg = "Sample error message";
+	homa_sock_set_msg(&self->hsk, "Sample error message");
 	EXPECT_EQ(0, -homa_ioctl(self->hsk.sock.sk_socket, HOMAIOCINFO,
 		  (unsigned long) &hinfo));
 	EXPECT_STREQ("Sample error message", hinfo.error_msg);
@@ -944,7 +944,7 @@ TEST_F(homa_plumbing, homa_sendmsg__msg_control_not_in_user_space)
 	self->sendmsg_hdr.msg_control_is_user = 0;
 	EXPECT_EQ(EINVAL, -homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
-	EXPECT_STREQ("msg_control argument for sendmsg isn't in user space",
+	EXPECT_STREQ("msg_controllen must be 0 for sendmsg",
 		     self->hsk.error_msg);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 }
@@ -1920,6 +1920,11 @@ TEST_F(homa_plumbing, homa_dointvec__clamp_values)
 	unit_sysctl(homa_dointvec, homa_ctl_table, "bpage_lease_usecs", -100);
 	EXPECT_EQ(0, self->homa.bpage_lease_usecs);
 
+	unit_sysctl(homa_dointvec, homa_ctl_table, "dead_frags_limit", 10);
+	EXPECT_EQ(10, self->homa.dead_frags_limit);
+	unit_sysctl(homa_dointvec, homa_ctl_table, "dead_frags_limit", -100);
+	EXPECT_EQ(0, self->homa.dead_frags_limit);
+
 	unit_sysctl(homa_dointvec, homa_ctl_table, "drop_bits", 10);
 	EXPECT_EQ(10, self->homa.drop_bits);
 	unit_sysctl(homa_dointvec, homa_ctl_table, "drop_bits", -100);
@@ -1929,6 +1934,11 @@ TEST_F(homa_plumbing, homa_dointvec__clamp_values)
 	EXPECT_EQ(100, self->homa.link_mbps);
 	unit_sysctl(homa_dointvec, homa_ctl_table, "link_mbps", -100);
 	EXPECT_EQ(1, self->homa.link_mbps);
+
+	unit_sysctl(homa_dointvec, homa_ctl_table, "max_dead_frags", 10);
+	EXPECT_EQ(10, self->homa.max_dead_frags);
+	unit_sysctl(homa_dointvec, homa_ctl_table, "max_dead_frags", -100);
+	EXPECT_EQ(0, self->homa.max_dead_frags);
 
 	unit_sysctl(homa_dointvec, homa_ctl_table, "max_gro_skbs", 10);
 	EXPECT_EQ(10, self->homa.max_gro_skbs);

@@ -545,8 +545,9 @@ struct homa_metrics {
 	u64 control_xmit_errors;
 
 	/**
-	 * @data_xmit_errors: total number of times ip_queue_xmit
-	 * failed when transmitting a data packet.
+	 * @data_xmit_errors: total number of data packets that could not
+	 * be transmitted because of an error (e.g. skb allocation, routing,
+	 * or ip*_xmit failure).
 	 */
 	u64 data_xmit_errors;
 
