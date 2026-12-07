@@ -253,6 +253,9 @@ bool mock_ipv6 = true;
 /* The value to use for mock_ipv6 in each test unless overridden. */
 bool mock_ipv6_default;
 
+/* Total number of bytes passed to kernel_write in the current test. */
+int mock_kernel_write_bytes;
+
 /* Information about priorities for outbound packets is appended to
  * this string.
  */
@@ -1090,7 +1093,8 @@ ssize_t kernel_read(struct file *file, void *buf, size_t count, loff_t *pos)
 ssize_t kernel_write(struct file *file, const void *buf, size_t count,
 		loff_t *pos)
 {
-	return 0;
+	mock_kernel_write_bytes += count;
+	return count;
 }
 
 void kfree(const void *block)
@@ -1629,6 +1633,19 @@ signed long schedule_timeout(signed long timeout)
 	return timeout - 1;
 }
 
+int scnprintf(char *buf, size_t size, const char *fmt, ...)
+{
+	va_list args;
+	int i;
+
+	va_start(args, fmt);
+	i = vsnprintf(buf, size, fmt, args);
+	va_end(args);
+	if (i < (int)size)
+		return i;
+	return size ? size - 1 : 0;
+}
+
 int __SCT__cond_resched(void)
 {
 	return 0;
@@ -1935,6 +1952,16 @@ struct vlan_type_depth __vlan_get_protocol_offset(const struct sk_buff *skb,
 	return result;
 }
 #endif
+
+int vscnprintf(char *buf, size_t size, const char *fmt, va_list args)
+{
+	int i;
+
+	i = vsnprintf(buf, size, fmt, args);
+	if (i < (int)size)
+		return i;
+	return size ? size - 1 : 0;
+}
 
 void wait_for_completion(struct completion *x) {}
 
@@ -3016,6 +3043,7 @@ void mock_teardown(void)
 	mock_inet6_add_offload_errors = 0;
 	mock_ip6_xmit_errors = 0;
 	mock_ip_queue_xmit_errors = 0;
+	mock_kernel_write_bytes = 0;
 	mock_kmalloc_errors = 0;
 	mock_kthread_create_errors = 0;
 	mock_prepare_to_wait_errors = 0;

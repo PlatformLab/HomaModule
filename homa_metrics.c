@@ -72,7 +72,6 @@ void homa_metrics_end(void)
 void homa_metric_append(const char *name, u64 value, const char *format, ...)
 {
 	char *new_buffer;
-	size_t new_chars;
 	va_list ap;
 
 	if (!homa_mout.output) {
@@ -99,14 +98,12 @@ void homa_metric_append(const char *name, u64 value, const char *format, ...)
 		homa_mout.output = new_buffer;
 	}
 
-	new_chars = snprintf(homa_mout.output + homa_mout.length, 60,
-			     "%-30s %20llu ", name, value);
-	homa_mout.length += (new_chars > 60) ? 60 : new_chars;
+	homa_mout.length += scnprintf(homa_mout.output + homa_mout.length, 60,
+				      "%-30s %20llu ", name, value);
 	va_start(ap, format);
-	new_chars = vsnprintf(homa_mout.output + homa_mout.length, 120,
-			      format, ap);
+	homa_mout.length += vscnprintf(homa_mout.output + homa_mout.length,
+				       120, format, ap);
 	va_end(ap);
-	homa_mout.length += (new_chars > 120) ? 120 : new_chars;
 }
 
 /**

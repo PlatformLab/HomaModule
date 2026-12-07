@@ -302,3 +302,16 @@ TEST_F(timetrace, tt_proc_release__unfreeze)
 	EXPECT_EQ(NULL, tt_buffers[1]->events[3].format);
 	EXPECT_EQ(1, atomic_read(&tt_buffers[1]->next_index));
 }
+
+TEST_F(timetrace, tt_print_file__event_overflows_buffer)
+{
+	static char format[12000];
+
+	memset(format, 'x', sizeof(format) - 1);
+	format[sizeof(format) - 1] = 0;
+	tt_record_buf(tt_buffers[0], 1000, format, 0, 0, 0, 0);
+	tt_print_file("/tmp/tt");
+
+	/* Output is truncated to fill exactly one 10000-byte buffer. */
+	EXPECT_EQ(10000, mock_kernel_write_bytes);
+}

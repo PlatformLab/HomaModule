@@ -2123,6 +2123,8 @@ write_done:
 	}
 
 	/* Read: return values from all of the cores. */
+	if (*lenp == 0)
+		return 0;
 	p = buffer;
 	out_len = 0;
 	for (i = 0; i < nr_cpu_ids; i++) {
@@ -2130,19 +2132,14 @@ write_done:
 
 		offload_core = &per_cpu(homa_offload_core, i);
 		if (i != 0)
-			out_len += snprintf(p + out_len, *lenp - out_len, " ");
-		out_len += snprintf(p + out_len, *lenp - out_len, "%d", i);
+			out_len += scnprintf(p + out_len, *lenp - out_len, " ");
+		out_len += scnprintf(p + out_len, *lenp - out_len, "%d", i);
 		for (j = 0; j < NUM_GEN3_SOFTIRQ_CORES; j++)
-			out_len += snprintf(p + out_len, *lenp - out_len,
-				    	    " %d",
-					    offload_core->gen3_softirq_cores[j]);
+			out_len += scnprintf(p + out_len, *lenp - out_len, " %d",
+					     offload_core->gen3_softirq_cores[j]);
 	}
-	out_len += snprintf(p + out_len, *lenp - out_len, "\n");
-	if (out_len < *lenp)
-		*lenp = out_len;
-	else
-		/* snprintf used the last byte for a NULL terminator. */
-		*lenp -= 1;
+	out_len += scnprintf(p + out_len, *lenp - out_len, "\n");
+	*lenp = out_len;
 	*ppos += *lenp;
 	return err;
 }

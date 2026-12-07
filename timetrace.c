@@ -633,9 +633,9 @@ void tt_print_file(char *path)
 	atomic_inc(&tt_freeze_count);
 	tt_find_oldest(pos);
 
-	bytes_used += snprintf(buffer + bytes_used,
-			sizeof(buffer) - bytes_used,
-			"cpu_khz: %llu\n", homa_clock_khz());
+	bytes_used += scnprintf(buffer + bytes_used,
+				sizeof(buffer) - bytes_used,
+				"cpu_khz: %llu\n", homa_clock_khz());
 
 	/* Each iteration of this loop printk's one event. */
 	while (true) {
@@ -663,19 +663,20 @@ void tt_print_file(char *path)
 		pos[current_core] = (pos[current_core] + 1) &
 				(tt_buffer_size - 1);
 
-		bytes_used += snprintf(buffer + bytes_used,
-				sizeof(buffer) - bytes_used,
-				"%lu [C%02d] ",
-				(unsigned long)event->timestamp,
-				current_core);
-		bytes_used += snprintf(buffer + bytes_used,
-				sizeof(buffer) - bytes_used,
-				event->format, event->arg0,
-				event->arg1, event->arg2, event->arg3);
-		if (bytes_used < sizeof(buffer)) {
-			buffer[bytes_used] = '\n';
-			bytes_used++;
-		}
+		/* scnprintf leaves bytes_used < sizeof(buffer), which
+		 * leaves room for the newline.
+		 */
+		bytes_used += scnprintf(buffer + bytes_used,
+					sizeof(buffer) - bytes_used,
+					"%lu [C%02d] ",
+					(unsigned long)event->timestamp,
+					current_core);
+		bytes_used += scnprintf(buffer + bytes_used,
+					sizeof(buffer) - bytes_used,
+					event->format, event->arg0,
+					event->arg1, event->arg2, event->arg3);
+		buffer[bytes_used] = '\n';
+		bytes_used++;
 		if ((bytes_used + 1000) >= sizeof(buffer)) {
 			err = kernel_write(filp, buffer, bytes_used,
 					   &offset);

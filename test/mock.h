@@ -226,6 +226,7 @@ extern int         mock_ip6_xmit_errors;
 extern int         mock_ip_queue_xmit_errors;
 extern bool        mock_ipv6;
 extern bool        mock_ipv6_default;
+extern int         mock_kernel_write_bytes;
 extern int         mock_kmalloc_errors;
 extern int         mock_kthread_create_errors;
 extern int         mock_link_mbps;

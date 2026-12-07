@@ -2128,6 +2128,20 @@ TEST_F(homa_plumbing, homa_sysctl_softirq_cores__read_out_of_space_in_buffer)
 	EXPECT_EQ(strlen(buffer), length);
 	EXPECT_EQ(strlen(buffer), pos);
 }
+TEST_F(homa_plumbing, homa_sysctl_softirq_cores__read_tiny_buffer)
+{
+	/* proc_sys_call_handler allocates count+1 bytes and passes
+	 * *lenp = count; emulate read(fd, buf, 1).
+	 */
+	char *buffer = kmalloc(2, GFP_KERNEL);
+	size_t length = 1;
+	loff_t pos = 0;
+
+	EXPECT_EQ(0, homa_sysctl_softirq_cores(NULL, 0, buffer, &length,
+					       &pos));
+	EXPECT_EQ(0, length);
+	kfree(buffer);
+}
 #endif /* See strip.py */
 
 TEST_F(homa_plumbing, homa_make_header_avl__cant_pull_header)
