@@ -1501,7 +1501,7 @@ void homa_qdisc_update_sysctl_deps(struct homa_qdisc_shared *qshared)
  * @qdev:   Acquire the defer lock for this struct.
  */
 void homa_qdisc_lock_qdev_slow(struct homa_qdisc_dev *qdev)
-	__acquires(hsk->lock)
+	__acquires(qdev->defer_lock)
 {
 	u64 start = homa_clock();
 
