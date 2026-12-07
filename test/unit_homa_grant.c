@@ -2190,3 +2190,28 @@ TEST_F(homa_grant, homa_grant_try_send__rpc_demoted_while_unlocked)
 	EXPECT_EQ(0, *before);
 	EXPECT_EQ(0, grant->needy_active);
 }
+
+TEST_F(homa_grant, homa_grant_try_send__rank_birth_above_32_bits)
+{
+	struct homa_grant *grant = self->homa.grant;
+	struct homa_rpc *older, *newer;
+
+	/* Truncated to 32 bits, newer's birth (1) would look older than
+	 * older's (5).
+	 */
+	mock_clock = 0x100000005ULL;
+	older = test_rpc(self, 100, self->server_ip, 4000);
+	homa_grant_add_active(grant, older, 1);
+
+	mock_clock = 0x200000001ULL;
+	newer = test_rpc(self, 102, self->server_ip, 4000);
+	homa_grant_add_active(grant, newer, 2);
+
+	grant->window = 1200;
+	unit_log_clear();
+
+	homa_rpc_lock(newer);
+	homa_grant_try_send(grant, newer, true);
+	homa_rpc_unlock(newer);
+	EXPECT_STREQ("xmit GRANT 1200@0", unit_log_get());
+}
