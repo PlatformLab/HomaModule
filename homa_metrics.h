@@ -652,6 +652,18 @@ struct homa_metrics {
 	u64 socket_lock_misses;
 
 	/**
+	 * @recv_lock_miss_cycles: total time spent waiting for socket
+	 * recv_lock misses.
+	 */
+	u64 recv_lock_miss_cycles;
+
+	/**
+	 * @recv_lock_misses: total number of times that Homa had to wait
+	 * to acquire a socket's recv_lock.
+	 */
+	u64 recv_lock_misses;
+
+	/**
 	 * @route_ack_lock_miss_cycles: total time spent waiting for route ack
 	 * lock misses.
 	 */

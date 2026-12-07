@@ -214,10 +214,11 @@ int homa_sock_init(struct homa_sock *hsk)
 	hsk->ip_header_length = (hsk->inet.sk.sk_family == AF_INET) ?
 				sizeof(struct iphdr) : sizeof(struct ipv6hdr);
 	homa_sock_set_msg(hsk, "no error");
-	spin_lock_init(&hsk->lock);
+	spin_lock_init(&hsk->main_lock);
 	atomic_set(&hsk->protect_count, 0);
 	INIT_LIST_HEAD(&hsk->active_rpcs);
 	INIT_LIST_HEAD(&hsk->dead_rpcs);
+	spin_lock_init(&hsk->recv_lock);
 	INIT_LIST_HEAD(&hsk->ready_rpcs);
 	INIT_LIST_HEAD(&hsk->interests);
 	for (i = 0; i < HOMA_CLIENT_RPC_BUCKETS; i++) {
@@ -407,10 +408,10 @@ void homa_sock_shutdown(struct homa_sock *hsk)
 	rcu_read_unlock();
 	homa_unprotect_rpcs(hsk);
 
-	homa_sock_lock(hsk);
+	homa_sock_recv_lock(hsk);
 	while (!list_empty(&hsk->interests))
 		homa_interest_notify_shared(hsk, NULL);
-	homa_sock_unlock(hsk);
+	homa_sock_recv_unlock(hsk);
 
 	/* Wake up all threads waiting on the socket's wait queue (e.g. in
 	 * poll or homa_sock_wait_wmem) so they will notice the shutdown.
@@ -576,21 +577,38 @@ struct homa_sock *homa_sock_find(struct homa_net *hnet, u16 port)
 #ifndef __STRIP__ /* See strip.py */
 /**
  * homa_sock_lock_slow() - This function implements the slow path for
- * acquiring a socketC lock. It is invoked when a socket lock isn't immediately
- * available. It waits for the lock, but also records statistics about
- * the waiting time.
+ * acquiring a socket's main_lock. It is invoked when the lock isn't
+ * immediately available. It waits for the lock, but also records statistics
+ * about the waiting time.
  * @hsk:    socket to  lock.
  */
 void homa_sock_lock_slow(struct homa_sock *hsk)
-	__acquires(hsk->lock)
+	__acquires(hsk->main_lock)
 {
 	u64 start = homa_clock();
 
-	tt_record("beginning wait for socket lock");
-	spin_lock_bh(&hsk->lock);
-	tt_record("ending wait for socket lock");
+	tt_record("beginning wait for socket main_lock");
+	spin_lock_bh(&hsk->main_lock);
+	tt_record("ending wait for socket main_lock");
 	INC_METRIC(socket_lock_misses, 1);
 	INC_METRIC(socket_lock_miss_cycles, homa_clock() - start);
+}
+
+/**
+ * homa_sock_recv_lock_slow() - Slow path for homa_sock_recv_lock: waits
+ * for the lock and records statistics about the waiting time.
+ * @hsk:    Socket whose recv_lock should be acquired.
+ */
+void homa_sock_recv_lock_slow(struct homa_sock *hsk)
+	__acquires(hsk->recv_lock)
+{
+	u64 start = homa_clock();
+
+	tt_record("beginning wait for socket recv_lock");
+	spin_lock_bh(&hsk->recv_lock);
+	tt_record("ending wait for socket recv_lock");
+	INC_METRIC(recv_lock_misses, 1);
+	INC_METRIC(recv_lock_miss_cycles, homa_clock() - start);
 }
 
 /**

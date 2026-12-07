@@ -862,7 +862,9 @@ static inline int homa_high_priority(struct homa *homa)
  * allows operations on different RPCs for the same socket to proceed
  * concurrently. Homa also has socket locks (which are spinlocks different
  * from the official socket sleep-locks) but these are used much less
- * frequently than RPC locks.
+ * frequently than RPC locks. Each socket has two: hsk->recv_lock protects
+ * the mechanism for handing off incoming messages to waiting threads, and
+ * hsk->main_lock protects everything else.
  *
  * Lock Ordering:
  *
@@ -875,7 +877,8 @@ static inline int homa_high_priority(struct homa *homa)
  * 2. The lock order is:
  *    * Grant lock
  *    * RPC lock
- *    * Socket lock
+ *    * Socket main_lock (hsk->main_lock)
+ *    * Socket recv_lock (hsk->recv_lock)
  *    * Other lock
  *
  * It may seem surprising that RPC locks are acquired *before* socket locks,
@@ -883,17 +886,17 @@ static inline int homa_high_priority(struct homa *homa)
  * many common operations (such as processing input packets) can be performed
  * while holding only an RPC lock; this allows operations on different RPCs
  * to proceed in parallel. Only a few operations, such as handing off an
- * incoming message to a waiting thread, require the socket lock. If socket
+ * incoming message to a waiting thread, require a socket lock. If socket
  * locks had to be acquired first, any operation that might eventually need
- * the socket lock would have to acquire it before the RPC lock, which would
+ * a socket lock would have to acquire it before the RPC lock, which would
  * severely restrict concurrency.
  *
  * Socket Shutdown:
  *
  * It is possible for socket shutdown to begin while operations are underway
- * that hold RPC locks but not the socket lock. For example, a new RPC
+ * that hold RPC locks but not a socket lock. For example, a new RPC
  * creation might be underway when a socket is shut down. The RPC creation
- * will eventually acquire the socket lock and add the new RPC to those
+ * will eventually acquire hsk->main_lock and add the new RPC to those
  * for the socket; it would be very bad if this were to happen after
  * homa_sock_shutdown thinks it has deleted all RPCs for the socket.
  * In general, any operation that acquires a socket lock must check

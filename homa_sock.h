@@ -262,13 +262,15 @@ struct homa_sock {
 	 */
 
 	/**
-	 * @lock: Must be held when modifying fields such as interests
-	 * and lists of RPCs. This lock is used in place of sk->sk_lock
+	 * @main_lock: Synchronizes access to most of the fields of the socket,
+	 * such as @active_rpcs, @dead_rpcs, @dead_frags, or @shutdown. A
+	 * few fields have been split off under @recv_lock in order to reduce
+	 * contention for this lock. This lock is used in place of sk->sk_lock
 	 * because it's used differently (it's always used as a simple
 	 * spin lock).  See "Homa Locking Strategy" in homa_impl.h
 	 * for more on Homa's synchronization strategy.
 	 */
-	spinlock_t lock ____cacheline_aligned_in_smp;
+	spinlock_t main_lock ____cacheline_aligned_in_smp;
 
 	/**
 	 * @protect_count: counts the number of calls to homa_protect_rpcs
@@ -280,7 +282,7 @@ struct homa_sock {
 	 * @flags: Additional state information: an OR'ed combination of
 	 * various single-bit flags. See below for definitions. Must be
 	 * manipulated with test_bit etc. because some of the manipulations
-	 * occur without holding @lock.
+	 * occur without holding @main_lock.
 	 */
 	unsigned long flags;
 
@@ -326,6 +328,13 @@ struct homa_sock {
 	u64 dead_frags;
 
 	/**
+	 * @recv_lock: Must be held when accessing @ready_rpcs or @interests.
+	 * Separate from @main_lock to reduce contention. If both locks are
+	 * needed, @main_lock must be acquired first.
+	 */
+	spinlock_t recv_lock ____cacheline_aligned_in_smp;
+
+	/**
 	 * @ready_rpcs: List of all RPCs that are ready for attention from
 	 * an application thread.
 	 */
@@ -365,9 +374,6 @@ struct homa_v6_sock {
 };
 
 #ifndef __STRIP__ /* See strip.py */
-void               homa_bucket_lock_slow(struct homa_rpc_bucket *bucket,
-					 u64 id);
-void               homa_sock_lock_slow(struct homa_sock *hsk);
 #endif /* See strip.py */
 int                homa_sock_bind(struct homa_net *hnet, struct homa_sock *hsk,
 				  u16 port);
@@ -390,37 +396,74 @@ struct homa_sock  *homa_socktab_start_scan(struct homa_socktab *socktab,
 					   struct homa_socktab_scan *scan);
 
 #ifndef __STRIP__ /* See strip.py */
+void               homa_bucket_lock_slow(struct homa_rpc_bucket *bucket,
+					 u64 id);
+void               homa_sock_lock_slow(struct homa_sock *hsk);
+void               homa_sock_recv_lock_slow(struct homa_sock *hsk);
+
 /**
- * homa_sock_lock() - Acquire the lock for a socket. If the socket
+ * homa_sock_lock() - Acquire the main_lock for a socket. If the lock
  * isn't immediately available, record stats on the waiting time.
  * @hsk:     Socket to lock.
  */
 static inline void homa_sock_lock(struct homa_sock *hsk)
-	__acquires(hsk->lock)
+	__acquires(hsk->main_lock)
 {
-	if (!spin_trylock_bh(&hsk->lock))
+	if (!spin_trylock_bh(&hsk->main_lock))
 		homa_sock_lock_slow(hsk);
+}
+
+/**
+ * homa_sock_recv_lock() - Acquire the recv_lock for a socket. If the lock
+ * isn't immediately available, record stats on the waiting time.
+ * @hsk:     Socket whose recv_lock should be acquired.
+ */
+static inline void homa_sock_recv_lock(struct homa_sock *hsk)
+	__acquires(hsk->recv_lock)
+{
+	if (!spin_trylock_bh(&hsk->recv_lock))
+		homa_sock_recv_lock_slow(hsk);
 }
 #else /* See strip.py */
 /**
- * homa_sock_lock() - Acquire the lock for a socket.
+ * homa_sock_lock() - Acquire the main_lock for a socket.
  * @hsk:     Socket to lock.
  */
 static inline void homa_sock_lock(struct homa_sock *hsk)
-	__acquires(hsk->lock)
+	__acquires(hsk->main_lock)
 {
-	spin_lock_bh(&hsk->lock);
+	spin_lock_bh(&hsk->main_lock);
+}
+
+/**
+ * homa_sock_recv_lock() - Acquire the recv_lock for a socket.
+ * @hsk:     Socket whose recv_lock should be acquired.
+ */
+static inline void homa_sock_recv_lock(struct homa_sock *hsk)
+	__acquires(hsk->recv_lock)
+{
+	spin_lock_bh(&hsk->recv_lock);
 }
 #endif /* See strip.py */
 
 /**
- * homa_sock_unlock() - Release the lock for a socket.
+ * homa_sock_unlock() - Release the main_lock for a socket.
  * @hsk:   Socket to lock.
  */
 static inline void homa_sock_unlock(struct homa_sock *hsk)
-	__releases(hsk->lock)
+	__releases(hsk->main_lock)
 {
-	spin_unlock_bh(&hsk->lock);
+	spin_unlock_bh(&hsk->main_lock);
+}
+
+/**
+ * homa_sock_recv_unlock() - Release the recv_lock for a socket.
+ * @hsk:   Socket whose recv_lock should be released.
+ */
+static inline void homa_sock_recv_unlock(struct homa_sock *hsk)
+	__releases(hsk->recv_lock)
+{
+	spin_unlock_bh(&hsk->recv_lock);
 }
 
 /**

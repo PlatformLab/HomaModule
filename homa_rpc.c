@@ -39,7 +39,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 		return ERR_PTR(-ENOMEM);
 	}
 
-	/* Initialize fields that don't require the socket lock. */
+	/* Initialize fields that don't require hsk->main_lock. */
 	crpc->hsk = hsk;
 	crpc->id = atomic64_fetch_add(2, &hsk->homa->next_outgoing_id);
 	bucket = homa_client_rpc_bucket(hsk, crpc->id);
@@ -138,7 +138,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 		}
 	}
 
-	/* Initialize fields that don't require the socket lock. */
+	/* Initialize fields that don't require hsk->main_lock. */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
 	memcg = hsk->sock.sk_memcg;
 #else
@@ -319,12 +319,21 @@ void homa_rpc_end(struct homa_rpc *rpc)
 	homa_tx_active_cleanup(rpc);
 #endif /* See strip.py */
 
-	/* Unlink from all lists, so no-one will ever find this RPC again. */
+	/* Unlink from all lists, so no-one will ever find this RPC again.
+	 * Must unlink from ready_rpcs before linking into dead_rpcs, so
+	 * the reaper can't free an RPC that homa_wait_shared might still
+	 * find. RPCs are added to ready_rpcs only with the RPC locked, so
+	 * if ready_links is empty now it will stay empty.
+	 */
+	if (!list_empty(&rpc->ready_links)) {
+		homa_sock_recv_lock(rpc->hsk);
+		list_del_init(&rpc->ready_links);
+		homa_sock_recv_unlock(rpc->hsk);
+	}
 	homa_sock_lock(rpc->hsk);
 	__hlist_del(&rpc->hash_links);
 	list_del_rcu(&rpc->active_links);
 	list_add_tail(&rpc->dead_links, &rpc->hsk->dead_rpcs);
-	__list_del_entry(&rpc->ready_links);
 	homa_pool_unlink(rpc);
 	homa_interest_notify_private(rpc);
 	IF_NO_STRIP(homa_qdisc_flush_rpc(rpc));
@@ -520,7 +529,7 @@ int homa_rpc_reap(struct homa_sock *hsk)
 		 * completed. We can read the reference count safely
 		 * only when we're holding the lock. Note: it isn't
 		 * safe to block while locking the RPC here, since we
-		 * hold the socket lock.
+		 * hold hsk->main_lock.
 		 */
 		if (homa_rpc_try_lock(rpc)) {
 			refs = refcount_read(&rpc->refs);
@@ -541,7 +550,7 @@ int homa_rpc_reap(struct homa_sock *hsk)
 	}
 	checked_all_rpcs = true;
 
-	/* Free all of the collected resources; release the socket lock
+	/* Free all of the collected resources; release hsk->main_lock
 	 * while doing this.
 	 */
 release:
