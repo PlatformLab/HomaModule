@@ -57,9 +57,15 @@ void homa_hijack_end(void)
 		return;
 	pr_notice("Homa cancelling TCP hijacking\n");
 	rcu_assign_pointer(inet_offloads[IPPROTO_TCP], tcp_net_offload);
-	tcp_net_offload = NULL;
 	rcu_assign_pointer(inet6_offloads[IPPROTO_TCP], tcp6_net_offload);
-	tcp6_net_offload = NULL;
+
+	/* GRO on other cores may still be running homa_hijack_gro_receive,
+	 * which dereferences tcp_net_offload and tcp6_net_offload; wait for
+	 * those calls to finish before clearing the pointers.
+	 */
+	synchronize_net();
+	WRITE_ONCE(tcp_net_offload, NULL);
+	WRITE_ONCE(tcp6_net_offload, NULL);
 }
 
 /**
@@ -78,7 +84,8 @@ struct sk_buff *homa_hijack_gro_receive(struct list_head *held_list,
 	//		ntohs(h->urgent), homa_local_id(h->sender_id));
 	if (!homa_skb_hijacked(skb)) {
 		const struct net_offload *tcp_offload = skb_is_ipv6(skb) ?
-				tcp6_net_offload : tcp_net_offload;
+				READ_ONCE(tcp6_net_offload) :
+				READ_ONCE(tcp_net_offload);
 
 		return tcp_offload->callbacks.gro_receive(held_list, skb);
 	}
