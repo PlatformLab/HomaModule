@@ -52,9 +52,6 @@ active_nodes = {}
 # the homa_prio process will end.
 homa_prios = {}
 
-# The range of nodes currently running cp_node servers.
-server_nodes = range(0,0)
-
 # If a server's id appears as a key in this dictionary it means that we
 # have started a log file on that server. Values have no meaning. Used to
 # delete old log files the first time a server is started on the node
@@ -573,7 +570,7 @@ def stop_nodes() -> None:
     """
     Exit all of the nodes that are currently active.
     """
-    global active_nodes, server_nodes, homa_prios
+    global active_nodes, homa_prios
     for id, popen in homa_prios.items():
         do_subprocess(["ssh", "-o", "StrictHostKeyChecking=no",
                 "node%d" % id, "sudo", "pkill", "homa_prio"])
@@ -594,7 +591,6 @@ def stop_nodes() -> None:
         do_subprocess(["rsync", "-rtvq", "node%d:node.log" % (id),
                 "%s/node%d.log" % (log_dir, id)])
     active_nodes.clear()
-    server_nodes = range(0,0)
 
 def do_cmd(command: str, ids: list[int], ids2: list[int] = []) -> None:
     """
@@ -707,178 +703,6 @@ def do_subprocess(words: list[str]) -> str:
     if (result.stderr != ""):
         log("Error output from %s: %s" % (words, result.stderr.rstrip()))
     return result.stdout.rstrip()
-
-def start_servers(exp: str, ids: list[int], options: argparse.Namespace) -> None:
-    """
-    Starts cp_node servers running on a group of nodes
-
-    exp:     Name of experiment these servers will be part of
-    ids:     A list of node ids on which to start cp_node servers
-    options: A namespace that must contain at least the following
-             keys, which will be used to configure the servers:
-                 server_ports
-                 port_threads
-                 protocol
-    """
-    global server_nodes
-    log("Starting servers for %s experiment on nodes %s" % (exp, ids))
-    if len(server_nodes) > 0:
-        do_cmd("stop servers", server_nodes)
-        server_nodes = []
-    start_nodes(ids, options)
-    if options.protocol == "homa":
-        do_cmd("server --ports %d --port-threads %d --protocol %s --exp %s %s"
-               % (options.server_ports, options.port_threads,
-                options.protocol, exp, options.ipv6), ids)
-    else:
-        do_cmd("server --ports %d --port-threads %d --protocol %s --exp %s %s"
-               % (options.tcp_server_ports, options.tcp_port_threads,
-                options.protocol, exp, options.ipv6), ids)
-    server_nodes = ids
-    if options.debug:
-        input("Pausing for debug setup, type <Enter> to continue: ")
-
-def run_experiment(name: str, clients: list[int], options: argparse.Namespace) -> None:
-    """
-    Starts cp_node clients running on a group of nodes, lets the clients run
-    for an amount of time given by options.seconds, and gathers statistics.
-
-    name:     Identifier for this experiment, which is used in the names
-              of files created in the log directory.
-    clients:  List of node numbers on which to run clients
-    options:  A namespace that must contain at least the following attributes,
-              which control the experiment:
-                  client_max
-                  client_ports
-                  gbps
-                  port_receivers
-                  protocol
-                  seconds
-                  server_ports
-                  servers
-                  tcp_client_ports
-                  tcp_server_ports
-                  workload
-    """
-
-    global active_nodes
-    log("Stripped is %s" % (options.stripped))
-    exp_nodes = list(set(options.servers + list(clients)))
-    start_nodes(clients, options)
-    nodes = []
-    log("Starting clients for %s experiment on nodes %s" % (name, clients))
-    for id in clients:
-        if options.protocol == "homa":
-            command = "client --ports %d --port-receivers %d --server-ports %d " \
-                    "--workload %s --servers %s --gbps %.3f --client-max %d " \
-                    "--protocol %s --id %d --exp %s %s" % (
-                    options.client_ports,
-                    options.port_receivers,
-                    options.server_ports,
-                    options.workload,
-                    ",".join([str(x) for x in options.servers]),
-                    options.gbps,
-                    options.client_max,
-                    options.protocol,
-                    id,
-                    name,
-                    options.ipv6)
-        else:
-            if "no_trunc" in options:
-                trunc = '--no-trunc'
-            else:
-                trunc = ''
-            client_max = options.tcp_client_max
-            if not client_max:
-                client_max = options.client_max
-            command = "client --ports %d --port-receivers %d --server-ports %d " \
-                    "--workload %s --servers %s --gbps %.3f %s --client-max %d " \
-                    "--protocol %s --id %d --exp %s %s" % (
-                    options.tcp_client_ports,
-                    options.tcp_port_receivers,
-                    options.tcp_server_ports,
-                    options.workload,
-                    ",".join([str(x) for x in options.servers]),
-                    options.gbps,
-                    trunc,
-                    client_max,
-                    options.protocol,
-                    id,
-                    name,
-                    options.ipv6)
-        active_nodes[id].stdin.write(command + "\n")
-        try:
-            active_nodes[id].stdin.flush()
-        except BrokenPipeError:
-            log("Broken pipe to node%d" % (id))
-        nodes.append(id)
-        vlog("Command for node%d: %s" % (id, command))
-    wait_output("% ", nodes, command, 40.0)
-    if options.protocol == "homa":
-        # Wait a bit so that homa_prio can set priorities appropriately
-        time.sleep(2)
-        if options.stripped:
-            vlog("Skipping initial read of metrics (Homa is stripped)")
-        else:
-            vlog("Recording initial metrics")
-            for id in exp_nodes:
-                do_subprocess(["ssh", "node%d" % (id), "sudo bin/metrics.py"])
-    if options.protocol == "tcp" or options.protocol == "dctcp":
-        log("Waiting for TCP to warm up...")
-        time.sleep(10)
-    if not "no_rtt_files" in options:
-        do_cmd("dump_times /dev/null %s" % (name), clients)
-    if options.protocol == "homa" and options.tt_freeze and not options.stripped:
-        log("Unfreezing timetraces on %s" % (nodes))
-        set_sysctl_parameter(".net.homa.action", "10", nodes)
-    do_cmd("log Starting measurements for %s experiment" % (name),
-            server_nodes, clients)
-    log("Starting measurements")
-    debug_delay = 0
-    if debug_delay > 0:
-        time.sleep(debug_delay)
-    if False and "dctcp" in name:
-        log("Setting debug info")
-        do_cmd("debug 2000 3000", clients)
-        log("Finished setting debug info")
-    time.sleep(options.seconds - debug_delay)
-    if options.protocol == "homa" and options.tt_freeze and not options.stripped:
-        log("Freezing timetraces via node%d" % nodes[0])
-        set_sysctl_parameter(".net.homa.action", "7", nodes[0:1])
-    do_cmd("log Ending measurements for %s experiment" % (name),
-            server_nodes, clients)
-    log("Retrieving data for %s experiment" % (name))
-    if not "no_rtt_files" in options:
-        do_cmd("dump_times rtts %s" % (name), clients)
-    if (options.protocol == "homa"):
-        if options.stripped:
-                vlog("Skipping final read of metrics (Homa is stripped)")
-        else:
-            vlog("Recording final metrics from nodes %s" % (exp_nodes))
-            for id in exp_nodes:
-                f = open("%s/%s-%d.metrics" % (options.log_dir, name, id), 'w')
-                subprocess.run(["ssh", "node%d" % (id), "sudo bin/metrics.py"],
-                        stdout=f)
-                f.close()
-            shutil.copyfile("%s/%s-%d.metrics" %
-                    (options.log_dir, name, options.servers[0]),
-                    "%s/reports/%s-%d.metrics" %
-                    (options.log_dir, name, options.servers[0]))
-            shutil.copyfile("%s/%s-%d.metrics" %
-                    (options.log_dir, name, clients[0]),
-                    "%s/reports/%s-%d.metrics" %
-                    (options.log_dir, name, clients[0]))
-    do_cmd("stop senders", clients)
-    if False and "dctcp" in name:
-        do_cmd("tt print cp.tt", clients)
-    # do_ssh(["sudo", "sysctl", ".net.homa.log_topic=3"], clients)
-    # do_ssh(["sudo", "sysctl", ".net.homa.log_topic=2"], clients)
-    # do_ssh(["sudo", "sysctl", ".net.homa.log_topic=1"], clients)
-    do_cmd("stop clients", clients)
-    if not "no_rtt_files" in options:
-        for id in clients:
-            do_subprocess(["rsync", "-rtvq", "node%d:rtts" % (id),
-                    "%s/%s-%d.rtts" % (options.log_dir, name, id)])
 
 def run_experiments(*args: argparse.Namespace) -> None:
     """
