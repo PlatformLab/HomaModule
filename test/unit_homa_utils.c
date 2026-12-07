@@ -315,3 +315,16 @@ TEST_F(homa_utils, next_int_from_string__null_pointer)
 	EXPECT_EQ(ENOMSG, -next_int_from_string(&p, &value));
 	EXPECT_EQ(NULL, p);
 }
+
+#ifndef __STRIP__ /* See strip.py */
+TEST_F(homa_utils, homa_prios_changed__cutoff_version_wraps)
+{
+	self->homa.cutoff_version = 0xfffe;
+	homa_prios_changed(&self->homa);
+	EXPECT_EQ(0xffff, self->homa.cutoff_version);
+
+	/* 0 is skipped: it means "no cutoffs received yet". */
+	homa_prios_changed(&self->homa);
+	EXPECT_EQ(1, self->homa.cutoff_version);
+}
+#endif /* See strip.py */
