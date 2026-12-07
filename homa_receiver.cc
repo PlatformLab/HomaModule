@@ -84,16 +84,14 @@ void homa::receiver::copy_out(void *dest, size_t offset, size_t count) const
  *            error, it means that that RPC has now completed with an error
  *            and errno describes the nature of the error.
  */
-size_t homa::receiver::receive(int flags, uint64_t id)
+ssize_t homa::receiver::receive(int flags, uint64_t id)
 {
 	control.id = id;
 	hdr.msg_namelen = sizeof(source);
 	hdr.msg_controllen = sizeof(control);
 	msg_length = recvmsg(fd, &hdr, flags);
-	if (msg_length < 0) {
+	if (msg_length < 0)
 		control.num_bpages = 0;
-		id = 0;
-	}
 	return msg_length;
 }
 
