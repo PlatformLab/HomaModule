@@ -132,7 +132,7 @@ public:
 		return msg_length;
 	}
 
-	size_t receive(int flags, uint64_t id);
+	ssize_t receive(int flags, uint64_t id);
 	void release(void);
 
 	/**
