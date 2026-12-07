@@ -802,7 +802,8 @@ void homa_grant_try_send(struct homa_grant *grant, struct homa_rpc *rpc,
 	__must_hold(rpc->bucket->lock)
 {
 	int i, received, delta, avl_incoming, rank;
-	int birth, cand_remaining, other_remaining;
+	int cand_remaining, other_remaining;
+	u64 birth;
 	bool fully_granted = false;
 
 	if (!test_bit(RPC_GRANTABLE, &rpc->flags))
