@@ -223,7 +223,7 @@ struct homa_message_in {
 	/**
 	 * @active_ix: Index of slot in @grant->active_rpcs that refers
 	 * to this RPC, or -1 if none. Managed by homa_grant.c; must hold
-	 * grant lock to modify.
+	 * grant lock and RPC lock to modify.
 	 */
 	int active_ix;
 

@@ -68,6 +68,21 @@ static void grant_spinlock_hook3(char *id)
 	hook_spinlock3_grant->needy_active = 0;
 }
 
+static struct homa_rpc *demote_rpc;
+static struct homa_grant *demote_grant;
+static void grant_demote_hook(char *id)
+{
+	if (strcmp(id, "unlock") != 0)
+		return;
+	if (!demote_rpc || demote_rpc->msgin.active_ix < 0)
+		return;
+	/* While try_send has dropped the RPC lock (inside
+	 * homa_xmit_control), another core demotes the RPC.
+	 */
+	homa_grant_remove_active(demote_grant, demote_rpc->msgin.active_ix);
+	demote_rpc = NULL;
+}
+
 FIXTURE(homa_grant) {
 	struct in6_addr client_ip[5];
 	int client_port;
@@ -1495,6 +1510,35 @@ TEST_F(homa_grant, homa_grant_try_send__fifo_grant)
 	EXPECT_STREQ("xmit GRANT 1200@1; xmit GRANT 20000@0", unit_log_get());
 	EXPECT_EQ(1200, rpc1->msgin.granted);
 	EXPECT_EQ(20000, rpc2->msgin.granted);
+}
+TEST_F(homa_grant, homa_grant_try_send__dont_set_needy_active_rpc_demoted_while_unlocked)
+{
+	struct homa_grant *grant = self->homa.grant;
+	struct homa_rpc *rpc;
+	u8 *before;
+
+	rpc = test_rpc(self, 100, self->server_ip, 20000);
+	homa_grant_add_active(grant, rpc, 2);
+	rpc->msgin.bytes_remaining = 19900;
+	rpc->msgin.granted = 300;
+	grant->window = 10000;
+	grant->max_incoming = 1000;      /* forces !fully_granted */
+	atomic_set(&grant->total_incoming, 0);
+	grant->needy_active = 0;
+	before = ((u8 *)&grant->needy_active) - 1;
+	*before = 0;
+
+	demote_rpc = rpc;
+	demote_grant = grant;
+	unit_hook_register(grant_demote_hook);
+	homa_rpc_lock(rpc);
+	homa_grant_try_send(grant, rpc, true);
+	homa_rpc_unlock(rpc);
+
+	EXPECT_EQ(-1, rpc->msgin.active_ix);
+	/* set_bit(-1, ...) would modify the byte before needy_active. */
+	EXPECT_EQ(0, *before);
+	EXPECT_EQ(0, grant->needy_active);
 }
 
 TEST_F(homa_grant, homa_grant_check_needy__basics)
