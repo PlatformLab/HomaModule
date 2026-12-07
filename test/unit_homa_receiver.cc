@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 #include "homa_receiver.h"
 
@@ -58,6 +59,14 @@ public:
 	unsigned pages() const { return control.num_bpages; }
 	void clear() { control.num_bpages = 0; msg_length = -1; }
 };
+
+/* A copy would share bpages (and hdr pointers) with the original. */
+static_assert(!std::is_copy_constructible<homa::receiver>::value,
+	      "homa::receiver must not be copyable");
+static_assert(!std::is_copy_assignable<homa::receiver>::value,
+	      "homa::receiver must not be copy-assignable");
+static_assert(!std::is_move_constructible<homa::receiver>::value,
+	      "homa::receiver must not be movable");
 
 int main()
 {
