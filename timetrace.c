@@ -615,12 +615,12 @@ void tt_print_file(char *path)
 	loff_t offset = 0;
 	int err;
 
+	if (!init)
+		return;
 	if (atomic_xchg(&active, 1)) {
 		pr_err("concurrent call to %s aborting\n", __func__);
 		return;
 	}
-	if (!init)
-		return;
 
 	filp = filp_open(path, O_WRONLY | O_CREAT, 0666);
 	if (IS_ERR(filp)) {
@@ -735,12 +735,12 @@ void tt_printk(void)
 	int events;
 	int i;
 
+	if (!init)
+		return;
 	if (atomic_xchg(&active, 1)) {
 		pr_err("concurrent call to %s aborting\n", __func__);
 		return;
 	}
-	if (!init)
-		return;
 	atomic_inc(&tt_freeze_count);
 	pr_err("Dumping timetrace on core %d\n", raw_smp_processor_id());
 	start_time = tt_find_oldest(oldest);
