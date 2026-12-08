@@ -384,6 +384,10 @@ char *homa_metrics_print(void)
 		  "Socket lock misses\n");
 		M("socket_lock_miss_cycles", m->socket_lock_miss_cycles,
 		  "Time lost waiting for socket locks\n");
+		M("recv_lock_misses", m->recv_lock_misses,
+		  "Socket recv_lock misses\n");
+		M("recv_lock_miss_cycles", m->recv_lock_miss_cycles,
+		  "Time lost waiting for socket recv_locks\n");
 		M("route_ack_lock_misses", m->route_ack_lock_misses,
 		  "Misses on route ack locks\n");
 		M("route_ack_lock_miss_cycles", m->route_ack_lock_miss_cycles,

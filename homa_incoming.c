@@ -1251,10 +1251,10 @@ struct homa_rpc *homa_wait_shared(struct homa_sock *hsk, int nonblocking)
 	 * RPC is ready for the application.
 	 */
 	while (1) {
-		homa_sock_lock(hsk);
+		homa_sock_recv_lock(hsk);
 		if (hsk->shutdown) {
 			rpc = ERR_PTR(-ESHUTDOWN);
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 			goto done;
 		}
 		if (!list_empty(&hsk->ready_rpcs)) {
@@ -1271,10 +1271,10 @@ struct homa_rpc *homa_wait_shared(struct homa_sock *hsk, int nonblocking)
 				 */
 				hsk->sock.sk_data_ready(&hsk->sock);
 			}
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 		} else if (nonblocking) {
 			rpc = ERR_PTR(-EAGAIN);
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 			IF_NO_STRIP(avail_immediately = 0);
 
 			/* This is a good time to cleanup dead RPCS. */
@@ -1282,7 +1282,7 @@ struct homa_rpc *homa_wait_shared(struct homa_sock *hsk, int nonblocking)
 			goto done;
 		} else {
 			homa_interest_init_shared(&interest, hsk);
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 			result = homa_interest_wait(&interest);
 #ifndef __STRIP__ /* See strip.py */
 			avail_immediately = 0;
@@ -1353,9 +1353,9 @@ void homa_rpc_handoff(struct homa_rpc *rpc)
 	/* Shared RPC; if there is a waiting thread, hand off the RPC;
 	 * otherwise enqueue it.
 	 */
-	homa_sock_lock(hsk);
+	homa_sock_recv_lock(hsk);
 	if (hsk->shutdown) {
-		homa_sock_unlock(hsk);
+		homa_sock_recv_unlock(hsk);
 		return;
 	}
 	if (!list_empty(&hsk->interests)) {
@@ -1370,7 +1370,7 @@ void homa_rpc_handoff(struct homa_rpc *rpc)
 		tt_record2("homa_rpc_handoff queued id %d for port %d",
 			   rpc->id, hsk->port);
 	}
-	homa_sock_unlock(hsk);
+	homa_sock_recv_unlock(hsk);
 }
 
 #ifndef __STRIP__ /* See strip.py */

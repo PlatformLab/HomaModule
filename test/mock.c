@@ -969,7 +969,8 @@ int ip6_xmit(const struct sock *sk, struct sk_buff *skb, struct flowi6 *fl6,
 	return 0;
 }
 
-int ip_queue_xmit(struct sock *sk, struct sk_buff *skb, struct flowi *fl)
+int __ip_queue_xmit(struct sock *sk, struct sk_buff *skb, struct flowi *fl,
+		    __u8 tos)
 {
 	const char *prefix = " ";
 	char buffer[200];
@@ -989,7 +990,7 @@ int ip_queue_xmit(struct sock *sk, struct sk_buff *skb, struct flowi *fl)
 	mock_xmit_prios_offset += snprintf(
 			mock_xmit_prios + mock_xmit_prios_offset,
 			sizeof(mock_xmit_prios) - mock_xmit_prios_offset,
-			"%s%d", prefix, ((struct inet_sock *) sk)->tos>>5);
+			"%s%d", prefix, tos>>5);
 	if (mock_xmit_log_verbose)
 		homa_print_packet(skb, buffer, sizeof(buffer));
 	else
@@ -1827,6 +1828,11 @@ void synchronize_sched(void)
 void __tasklet_hi_schedule(struct tasklet_struct *t)
 {}
 
+void __tasklet_schedule(struct tasklet_struct *t)
+{
+	unit_log_printf("; ", "tasklet scheduled");
+}
+
 void tasklet_init(struct tasklet_struct *t,
 		void (*func)(unsigned long), unsigned long data)
 {}
@@ -2658,7 +2664,6 @@ struct sk_buff *mock_skb_alloc(struct in6_addr *saddr, struct in6_addr *daddr,
 			       struct homa_common_hdr *h, int extra_bytes,
 			       int first_value)
 {
-	struct homa_skb_info *info;
 	struct sk_buff *skb;
 	unsigned char *p;
 	int header_size;
@@ -2709,8 +2714,7 @@ struct sk_buff *mock_skb_alloc(struct in6_addr *saddr, struct in6_addr *daddr,
 		header_size = 0;
 	}
 	skb = mock_raw_skb(saddr, daddr, IPPROTO_HOMA,
-			   header_size + extra_bytes +
-			   sizeof(struct homa_skb_info));
+			   header_size + extra_bytes);
 	p = skb_transport_header(skb);
 	if (header_size != 0) {
 		p = skb_put(skb, header_size);
@@ -2719,11 +2723,6 @@ struct sk_buff *mock_skb_alloc(struct in6_addr *saddr, struct in6_addr *daddr,
 	if (h && extra_bytes != 0) {
 		p = skb_put(skb, extra_bytes);
 		unit_fill_data(p, extra_bytes, first_value);
-	}
-	if (h && h->type == DATA) {
-		info = homa_get_skb_info(skb);
-		info->data_bytes = extra_bytes;
-		info->dont_defer = 0;
 	}
 	qdisc_skb_cb(skb)->pkt_len = extra_bytes + 100;
 	return skb;

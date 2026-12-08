@@ -212,7 +212,41 @@ struct homa {
 	 */
 	int tx_page_pool_min_kb;
 
+	/**
+	 * @max_active_sched_tx: Maximum number of outgoing messages needing
+	 * grants that may transmit at once; others wait in @tx_inactive_rpcs.
+	 * Without this limit, an overloaded sender can start messages to
+	 * dozens of receivers at once, then get back more grants than it
+	 * can use promptly. A receiver whose grants are all stalled at such
+	 * senders can't keep its downlink busy. Set externally via sysctl.
+	 */
+	int max_active_sched_tx;
+
+	/**
+	 * @tx_lock: Protects @tx_num_active, @tx_inactive_rpcs, and RPCs'
+	 * msgout.active.
+	 */
+	spinlock_t tx_lock;
+
+	/**
+	 * @tx_num_active: Number of outgoing messages whose msgout.active is
+	 * set.
+	 */
+	int tx_num_active;
+
+	/**
+	 * @tx_inactive_rpcs: RPCs whose outgoing messages are waiting to
+	 * become active, in SRPT order linked through tx_inactive_links.
+	 */
+	struct list_head tx_inactive_rpcs;
+
 #ifndef __STRIP__ /* See strip.py */
+	/**
+	 * @tx_activate_tasklet: Used to make messages in @tx_inactive_rpcs
+	 * active (and start their transmission) once there is room for them.
+	 */
+	struct tasklet_struct tx_activate_tasklet;
+
 	/**
 	 * @unsched_bytes: The number of bytes that may be sent in a
 	 * new message without receiving any grants. There used to be a
@@ -529,37 +563,6 @@ struct homa_net {
 };
 
 /**
- * struct homa_skb_info - Additional information needed by Homa for each
- * outbound DATA packet. Space is allocated for this at the very end of the
- * linear part of the skb.
- */
-struct homa_skb_info {
-	/**
-	 * @data_bytes: total bytes of message data across all of the
-	 * segments in this packet.
-	 */
-	int data_bytes;
-
-	/**
-	 * @dont_defer: True means that homa_qdisc_enqueue should pass this
-	 * packet along without considering NIC congestion. This flag is set
-	 * by the pacer when it retransmits packets after deferral.
-	 */
-	bool dont_defer;
-};
-
-/**
- * homa_get_skb_info() - Return the address of Homa's private information
- * for an sk_buff.
- * @skb:     Socket buffer whose info is needed.
- * Return: address of Homa's private information for @skb.
- */
-static inline struct homa_skb_info *homa_get_skb_info(struct sk_buff *skb)
-{
-	return (struct homa_skb_info *)(skb_end_pointer(skb)) - 1;
-}
-
-/**
  * homa_set_doff() - Fills in the doff TCP header field for a packet.
  * @skb:   Packet whose doff field is to be set.
  * @size:  Size of the "header" in bytes (must be a multiple of 4). This is
@@ -685,7 +688,7 @@ __poll_t homa_poll(struct file *file, struct socket *sock,
 int      homa_recvmsg(struct sock *sk, struct msghdr *msg, size_t len,
 		      int flags, int noblock, int *addr_len);
 void     homa_request_retrans(struct homa_rpc *rpc);
-int      homa_resend_data(struct homa_rpc *rpc, int start, int end);
+void     homa_resend_data(struct homa_rpc *rpc, int start, int end);
 void     homa_resend_pkt(struct sk_buff *skb, struct homa_rpc *rpc,
 			 struct homa_sock *hsk);
 void     homa_rpc_handoff(struct homa_rpc *rpc);
@@ -705,7 +708,7 @@ int      homa_timer_main(void *transport);
 int      homa_tx_copy_from_user(struct homa_rpc *rpc, struct iov_iter *iter,
 				bool xmit);
 struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end);
-int      homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end);
+void     homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end);
 void     homa_unhash(struct sock *sk);
 void     homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc);
 void     homa_unload(void);
@@ -730,6 +733,10 @@ void     homa_prios_changed(struct homa *homa);
 int      homa_sysctl_softirq_cores(struct ctl_table *table,
 				   int write, void *buffer, size_t *lenp,
 				   loff_t *ppos);
+bool     homa_tx_activate(struct homa_rpc *rpc);
+void     homa_tx_activate_worker(unsigned long data);
+void     homa_tx_active_cleanup(struct homa_rpc *rpc);
+bool     homa_tx_precedes(struct homa_rpc *rpc1, struct homa_rpc *rpc2);
 int      homa_unsched_priority(struct homa *homa, struct homa_peer *peer,
 			       int length);
 #else /* See strip.py */
@@ -818,7 +825,6 @@ static inline u64 homa_ns_to_cycles(u64 ns)
 #endif /* __UNIT_TEST__ */
 }
 
-#ifndef __STRIP__ /* See strip.py */
 /**
  * homa_usecs_to_cycles() - Convert from units of microseconds to units of
  * homa_clock().
@@ -837,7 +843,6 @@ static inline u64 homa_usecs_to_cycles(u64 usecs)
 	return tmp;
 #endif /* __UNIT_TEST__ */
 }
-#endif /* See strip.py */
 
 #ifndef __STRIP__ /* See strip.py */
 /**
@@ -875,7 +880,9 @@ static inline int homa_high_priority(struct homa *homa)
  * allows operations on different RPCs for the same socket to proceed
  * concurrently. Homa also has socket locks (which are spinlocks different
  * from the official socket sleep-locks) but these are used much less
- * frequently than RPC locks.
+ * frequently than RPC locks. Each socket has two: hsk->recv_lock protects
+ * the mechanism for handing off incoming messages to waiting threads, and
+ * hsk->main_lock protects everything else.
  *
  * Lock Ordering:
  *
@@ -888,7 +895,8 @@ static inline int homa_high_priority(struct homa *homa)
  * 2. The lock order is:
  *    * Grant lock
  *    * RPC lock
- *    * Socket lock
+ *    * Socket main_lock (hsk->main_lock)
+ *    * Socket recv_lock (hsk->recv_lock)
  *    * Other lock
  *
  * It may seem surprising that RPC locks are acquired *before* socket locks,
@@ -896,17 +904,17 @@ static inline int homa_high_priority(struct homa *homa)
  * many common operations (such as processing input packets) can be performed
  * while holding only an RPC lock; this allows operations on different RPCs
  * to proceed in parallel. Only a few operations, such as handing off an
- * incoming message to a waiting thread, require the socket lock. If socket
+ * incoming message to a waiting thread, require a socket lock. If socket
  * locks had to be acquired first, any operation that might eventually need
- * the socket lock would have to acquire it before the RPC lock, which would
+ * a socket lock would have to acquire it before the RPC lock, which would
  * severely restrict concurrency.
  *
  * Socket Shutdown:
  *
  * It is possible for socket shutdown to begin while operations are underway
- * that hold RPC locks but not the socket lock. For example, a new RPC
+ * that hold RPC locks but not a socket lock. For example, a new RPC
  * creation might be underway when a socket is shut down. The RPC creation
- * will eventually acquire the socket lock and add the new RPC to those
+ * will eventually acquire hsk->main_lock and add the new RPC to those
  * for the socket; it would be very bad if this were to happen after
  * homa_sock_shutdown thinks it has deleted all RPCs for the socket.
  * In general, any operation that acquires a socket lock must check

@@ -30,7 +30,7 @@ argument must point to a structure of the following type:
 .EX
 struct msghdr {
     void         *msg_name;       /* Address of destination (sockaddr_in
-                                   * or sockaddr_in6).
+                                   * or sockaddr_in6). */
     socklen_t     msg_namelen;    /* Size of address. */
     struct iovec *msg_iov;        /* Message contents: one or more extents. */
     size_t        msg_iovlen;     /* Number of elements in msg_iov. */
@@ -94,7 +94,7 @@ and
 .BR msg_name .
 .PP
 The
-.B id
+.B flags
 field of
 .B homa_sendmsg_args
 contains an OR'ed collection of bits. At present only a single
@@ -102,7 +102,7 @@ flag bit is supported.
 .TP
 .B HOMA_SENDMSG_PRIVATE
 Ignored when sending responses
-.RB ( id " is 0)."
+.RB ( id " is nonzero)."
 For requests, this bit will mark the RPC as
 .IR private .
 The response for a
@@ -129,7 +129,7 @@ flag is set for the socket using
 .BR fcntl
 then
 .B sendmsg
-will will fail with an
+will fail with an
 .I errno
 value of
 .BR EAGAIN
@@ -174,7 +174,7 @@ Memory could not be allocated for internal data structures needed
 for the message.
 .TP
 .B ESHUTDOWN
-The socked has been disabled using
+The socket has been disabled using
 .BR shutdown (2).
 .SH SEE ALSO
 .BR recvmsg (2),

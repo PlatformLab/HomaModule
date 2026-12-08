@@ -247,7 +247,7 @@ struct homa_peer *homa_peer_alloc(struct homa_sock *hsk,
 	peer = kzalloc(sizeof(*peer), GFP_ATOMIC);
 	if (!peer) {
 		INC_METRIC(peer_kmalloc_errors, 1);
-		hsk->error_msg = "couldn't allocate memory for homa_peer";
+		homa_sock_set_msg(hsk, "couldn't allocate memory for homa_peer");
 		return (struct homa_peer *)ERR_PTR(-ENOMEM);
 	}
 	peer->ht_key.addr = *addr;
@@ -317,7 +317,7 @@ struct homa_peer *homa_peer_get(struct homa_sock *hsk,
 					       peer_ht_params);
 	if (status != 0) {
 		pr_err("homa_peer_get received unexpected error return from rhashtable_lookup_insert_fast");
-		hsk->error_msg = "unexpected error return from rhashtable_lookup_insert_fast";
+		homa_sock_set_msg(hsk, "unexpected error return from rhashtable_lookup_insert_fast");
 		homa_peer_free(peer);
 		return ERR_PTR(status);
 	}
@@ -347,7 +347,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 	route = kzalloc(sizeof(*route), GFP_ATOMIC);
 	if (!route) {
 		INC_METRIC(peer_kmalloc_errors, 1);
-		hsk->error_msg = "couldn't allocate memory for homa_route";
+		homa_sock_set_msg(hsk, "couldn't allocate memory for homa_route");
 		return ERR_PTR(-ENOMEM);
 	}
 	spin_lock_init(&route->lock);
@@ -397,7 +397,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 	INC_METRIC(route_allocs, 1);
 	return route;
 error:
-	hsk->error_msg = "couldn't find route for peer";
+	homa_sock_set_msg(hsk, "couldn't find route for peer");
 	INC_METRIC(peer_route_errors, 1);
 	kfree(route);
 	return ERR_PTR(err);
@@ -504,7 +504,7 @@ struct homa_route *homa_route_get(struct homa_sock *hsk,
 						  route_ht_params);
 	if (IS_ERR(other)) {
 		/* Couldn't insert; return the error info. */
-		hsk->error_msg = "rhashtable_lookup_get_insert_key failed in homa_route_get";
+		homa_sock_set_msg(hsk, "rhashtable_lookup_get_insert_key failed in homa_route_get");
 		spin_unlock_bh(&peertab->lock);
 		homa_route_free(&route->rcu_head);
 		route = other;

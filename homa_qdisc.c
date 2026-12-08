@@ -573,7 +573,11 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		return NET_XMIT_SUCCESS;
 	}
 
-	if (homa_get_skb_info(skb)->dont_defer) {
+	if (homa_qdisc_cb(skb)->dont_defer_skb == skb) {
+		/* Reset dont_defer_skb in case the packet passes through
+		 * another homa_qdisc (e.g. for a lower-level device).
+		 */
+		homa_qdisc_cb(skb)->dont_defer_skb = NULL;
 		homa_qdisc_add_queued(qdev, skb);
 		return qdisc_enqueue_tail(skb, sch);
 	}
@@ -912,7 +916,6 @@ struct homa_rpc *homa_qdisc_get_oldest(struct homa_qdisc_dev *qdev)
 struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 {
 	struct homa_rpc_qdisc *qrpc;
-	struct homa_skb_info *info;
 	struct homa_data_hdr *h;
 	struct homa_rpc *rpc;
 	struct rb_node *node;
@@ -949,10 +952,9 @@ struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 	 * sure it's in the right position (if this isn't the FIFO RPC then
 	 * it's position won't change because it is already highest priority).
 	 */
-	info = homa_get_skb_info(skb);
 	h = (struct homa_data_hdr *)skb_transport_header(skb);
 	bytes_left = rpc->msgout.length - (ntohl(h->seg.offset) +
-					   info->data_bytes);
+					   homa_msg_bytes(skb));
 	if (bytes_left < qrpc->tx_left)
 		WRITE_ONCE(qrpc->tx_left, bytes_left);
 	if (fifo) {
@@ -1002,7 +1004,7 @@ int homa_qdisc_xmit_deferred_homa(struct homa_qdisc_dev *qdev)
 
 	/* Run the packet through dev_queue_xmit again to transmit it;
 	 * this means it will pass through homa_disc_enqueue again, but
-	 * homa_qdisc_enqueue will see dont_defer and pass it along
+	 * homa_qdisc_enqueue will see dont_defer_skb and pass it along
 	 * without additional deferral. We call dev_queue_xmit rather
 	 * than enqueuing the packet and calling __netif_schedule (as in
 	 * homa_qdisc_xmit_deferred_tcp) so that the packet is transmitted
@@ -1012,7 +1014,7 @@ int homa_qdisc_xmit_deferred_homa(struct homa_qdisc_dev *qdev)
 	 * getting the packet out, which can then cause multiple output
 	 * packets to bunch up, creating undesirable queues in the NIC.
 	 */
-	homa_get_skb_info(skb)->dont_defer = true;
+	homa_qdisc_cb(skb)->dont_defer_skb = skb;
 	dev_queue_xmit(skb);
 	return pkt_len;
 }
@@ -1500,7 +1502,7 @@ void homa_qdisc_update_sysctl_deps(struct homa_qdisc_shared *qshared)
  * @qdev:   Acquire the defer lock for this struct.
  */
 void homa_qdisc_lock_qdev_slow(struct homa_qdisc_dev *qdev)
-	__acquires(hsk->lock)
+	__acquires(qdev->defer_lock)
 {
 	u64 start = homa_clock();
 
