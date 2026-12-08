@@ -159,7 +159,6 @@ workloads_100g = {
         'port_receivers':      2,
         'port_threads':        2,
         'server_ports':        8,
-        'tcp_server_ports':    30,
     }
 }
 
