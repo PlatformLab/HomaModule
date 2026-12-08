@@ -73,5 +73,7 @@ jobs:
 
       - name: Build and test
         uses: ./.github/actions/build-and-test
+        with:
+          stripped: false
         env:
           KDIR: "/usr/src/kernels/${{ env.KVER }}.x86_64"
