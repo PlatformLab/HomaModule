@@ -35,11 +35,11 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 
 	crpc = kzalloc(sizeof(*crpc), GFP_KERNEL_ACCOUNT);
 	if (unlikely(!crpc)) {
-		hsk->error_msg = "couldn't allocate memory for client RPC";
+		homa_sock_set_msg(hsk, "couldn't allocate memory for client RPC");
 		return ERR_PTR(-ENOMEM);
 	}
 
-	/* Initialize fields that don't require the socket lock. */
+	/* Initialize fields that don't require hsk->main_lock. */
 	crpc->hsk = hsk;
 	crpc->id = atomic64_fetch_add(2, &hsk->homa->next_outgoing_id);
 	bucket = homa_client_rpc_bucket(hsk, crpc->id);
@@ -58,6 +58,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 	IF_NO_STRIP(homa_qdisc_rpc_init(&crpc->qrpc));
 	INIT_LIST_HEAD(&crpc->ready_links);
 	INIT_LIST_HEAD(&crpc->buf_links);
+	INIT_LIST_HEAD(&crpc->tx_inactive_links);
 	INIT_LIST_HEAD(&crpc->dead_links);
 #ifndef __STRIP__ /* See strip.py */
 	INIT_LIST_HEAD(&crpc->grantable_links);
@@ -76,7 +77,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 	if (hsk->shutdown) {
 		homa_sock_unlock(hsk);
 		homa_rpc_unlock(crpc);
-		hsk->error_msg = "socket has been shut down";
+		homa_sock_set_msg(hsk, "socket has been shut down");
 		err = -ESHUTDOWN;
 		goto error;
 	}
@@ -137,7 +138,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 		}
 	}
 
-	/* Initialize fields that don't require the socket lock. */
+	/* Initialize fields that don't require hsk->main_lock. */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
 	memcg = hsk->sock.sk_memcg;
 #else
@@ -158,6 +159,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 
 	/* Must be initialized before any errors can occur in this function. */
 	INIT_LIST_HEAD(&srpc->buf_links);
+	INIT_LIST_HEAD(&srpc->tx_inactive_links);
 
 	srpc->hsk = hsk;
 	srpc->bucket = bucket;
@@ -314,14 +316,24 @@ void homa_rpc_end(struct homa_rpc *rpc)
 	 */
 	if (rpc->msgin.length >= 0)
 		homa_grant_unmanage_rpc(rpc);
+	homa_tx_active_cleanup(rpc);
 #endif /* See strip.py */
 
-	/* Unlink from all lists, so no-one will ever find this RPC again. */
+	/* Unlink from all lists, so no-one will ever find this RPC again.
+	 * Must unlink from ready_rpcs before linking into dead_rpcs, so
+	 * the reaper can't free an RPC that homa_wait_shared might still
+	 * find. RPCs are added to ready_rpcs only with the RPC locked, so
+	 * if ready_links is empty now it will stay empty.
+	 */
+	if (!list_empty(&rpc->ready_links)) {
+		homa_sock_recv_lock(rpc->hsk);
+		list_del_init(&rpc->ready_links);
+		homa_sock_recv_unlock(rpc->hsk);
+	}
 	homa_sock_lock(rpc->hsk);
 	__hlist_del(&rpc->hash_links);
 	list_del_rcu(&rpc->active_links);
 	list_add_tail(&rpc->dead_links, &rpc->hsk->dead_rpcs);
-	__list_del_entry(&rpc->ready_links);
 	homa_pool_unlink(rpc);
 	homa_interest_notify_private(rpc);
 	IF_NO_STRIP(homa_qdisc_flush_rpc(rpc));
@@ -388,7 +400,8 @@ void homa_abort_rpcs(struct homa *homa, const struct in6_addr *addr,
 			continue;
 		rcu_read_lock();
 		list_for_each_entry_rcu(rpc, &hsk->active_rpcs, active_links) {
-			if (!ipv6_addr_equal(&rpc->route->peer->addr, addr))
+			if (!ipv6_addr_equal(&READ_ONCE(rpc->route)->peer->addr,
+					     addr))
 				continue;
 			if (port && rpc->dport != port)
 				continue;
@@ -516,7 +529,7 @@ int homa_rpc_reap(struct homa_sock *hsk)
 		 * completed. We can read the reference count safely
 		 * only when we're holding the lock. Note: it isn't
 		 * safe to block while locking the RPC here, since we
-		 * hold the socket lock.
+		 * hold hsk->main_lock.
 		 */
 		if (homa_rpc_try_lock(rpc)) {
 			refs = refcount_read(&rpc->refs);
@@ -537,7 +550,7 @@ int homa_rpc_reap(struct homa_sock *hsk)
 	}
 	checked_all_rpcs = true;
 
-	/* Free all of the collected resources; release the socket lock
+	/* Free all of the collected resources; release hsk->main_lock
 	 * while doing this.
 	 */
 release:

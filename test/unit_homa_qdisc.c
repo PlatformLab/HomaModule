@@ -13,9 +13,8 @@
 
 /**
  * new_test_skb() - Create a new skb for use in testing qdisc stuff.
- * The skb will have a small data area plus homa_skb_info.
- * @rpc:        RPC that the packet belongs to (stored in the homa_skb_info
- *              for the packet).
+ * The skb will have a homa_data_hdr followed by a small amount of data.
+ * @rpc:        RPC that the packet belongs to.
  * @saddr:      Source address for packet.
  * @daddr:      Destination address for packet.
  * @offset:     Offset of packet data within output message.
@@ -27,7 +26,6 @@ static struct sk_buff *new_test_skb(struct homa_rpc *rpc,
 				    struct in6_addr *daddr, int offset,
 				    int length)
 {
-	struct homa_skb_info *info;
 	struct homa_data_hdr data;
 	struct sk_buff *skb;
 
@@ -40,12 +38,10 @@ static struct sk_buff *new_test_skb(struct homa_rpc *rpc,
 	data.msg_length = htonl(rpc->msgout.length);
 	data.seg.offset = htonl(offset);
 	skb = mock_raw_skb(saddr, daddr, IPPROTO_HOMA,
-			   sizeof(data) + length + sizeof(*info));
+			   sizeof(data) + length);
 	memcpy(skb_put(skb, sizeof(data)), &data, sizeof(data));
 	if (length != 0)
 		unit_fill_data(skb_put(skb, length), length, 0);
-	info = homa_get_skb_info(skb);
-	info->data_bytes = length;
 	qdisc_skb_cb(skb)->pkt_len = length + 100;
 	return skb;
 }
@@ -665,7 +661,7 @@ TEST_F(homa_qdisc, homa_qdisc_enqueue__defer_tcp_packet_because_of_link_idle_tim
 	EXPECT_EQ(1, skb_queue_len(&q->deferred_tcp));
 	EXPECT_EQ(1000000, atomic64_read(&q->qdev->link_idle_time));
 }
-TEST_F(homa_qdisc, homa_qdisc_enqueue__dont_defer)
+TEST_F(homa_qdisc, homa_qdisc_enqueue__dont_defer_skb)
 {
 	struct homa_qdisc *q = init_qdisc(self->qdiscs[3]);
 	struct sk_buff *skb, *to_free;
@@ -681,7 +677,7 @@ TEST_F(homa_qdisc, homa_qdisc_enqueue__dont_defer)
 	mock_log_wakeups = 1;
 	atomic_set(&q->qdev->total_nic_queue, 1500);
 	q->qdev->max_nic_queue_bytes = 1499;
-	homa_get_skb_info(skb)->dont_defer = true;
+	homa_qdisc_cb(skb)->dont_defer_skb = skb;
 
 	unit_log_clear();
 	EXPECT_EQ(NET_XMIT_SUCCESS, homa_qdisc_enqueue(skb, q->qdisc,
@@ -689,6 +685,7 @@ TEST_F(homa_qdisc, homa_qdisc_enqueue__dont_defer)
 	EXPECT_FALSE(homa_qdisc_any_deferred(q->qdev));
 	EXPECT_EQ(1, q->qdisc->q.qlen);
 	EXPECT_EQ(3100, atomic_read(&q->qdev->total_nic_queue));
+	EXPECT_EQ(NULL, homa_qdisc_cb(skb)->dont_defer_skb);
 }
 TEST_F(homa_qdisc, homa_qdisc_enqueue__short_homa_message)
 {

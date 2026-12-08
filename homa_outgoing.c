@@ -37,7 +37,7 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 	__must_hold(rpc->bucket->lock)
 {
 	struct dst_entry *dst;
-	u64 max_segs;
+	int gso_bytes, max_segs;
 	int err = 0;
 	int mtu;
 
@@ -68,18 +68,19 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 				   sizeof(struct homa_data_hdr);
 	if (rpc->msgout.max_seg_data < HOMA_MIN_SEG_DATA) {
 		err = -EHOSTUNREACH;
-		rpc->hsk->error_msg = "route has MTU too small for Homa";
+		homa_sock_set_msg(rpc->hsk, "route has MTU too small for Homa");
 		goto done;
 	}
-	max_segs = min_t(u32, rpc->hsk->homa->max_gso_size,
-			 dst->dev->gso_max_size) -
-		   (sizeof(struct homa_data_hdr) + HOMA_SKB_EXTRA);
-	if (likely(max_segs > 0)) {
-		do_div(max_segs, rpc->msgout.max_seg_data +
-				sizeof(struct homa_seg_hdr));
-		if (max_segs > dst->dev->gso_max_segs)
-			max_segs = dst->dev->gso_max_segs;
-	}
+	/* gso_bytes is signed: it can be negative if GSO sizes are tiny.
+	 * If that happens, max_segs will be 0 or negative.
+	 */
+	gso_bytes = min_t(int, rpc->hsk->homa->max_gso_size,
+			  dst->dev->gso_max_size) -
+		    (int)(sizeof(struct homa_data_hdr) + HOMA_SKB_EXTRA);
+	max_segs = gso_bytes / (rpc->msgout.max_seg_data +
+				(int)sizeof(struct homa_seg_hdr));
+	if (max_segs > dst->dev->gso_max_segs)
+		max_segs = dst->dev->gso_max_segs;
 	if (max_segs < 1)
 		max_segs = 1;
 	rpc->msgout.max_gso_segs = max_segs;
@@ -205,11 +206,10 @@ done:
  *                have available in the linear part of the sk_buff for
  *                the Homa header and additional data beyond that. This
  *                function will allocate additional space for IP and
- *                Ethernet headers, as well as for the homa_skb_info.
+ *                Ethernet headers.
  * Return:        New sk_buff, or NULL if there was insufficient memory.
  *                The sk_buff will be configured so that the next
- *                skb_put will be for the transport (Homa) header. The
- *                homa_skb_info is not initialized.
+ *                skb_put will be for the transport (Homa) header.
  */
 struct sk_buff *__homa_skb_alloc(int length)
 {
@@ -217,8 +217,7 @@ struct sk_buff *__homa_skb_alloc(int length)
 
 	IF_NO_STRIP(u64 start = homa_clock());
 
-	skb = alloc_skb(HOMA_SKB_EXTRA + sizeof(struct homa_skb_info) + length,
-			GFP_ATOMIC);
+	skb = alloc_skb(HOMA_SKB_EXTRA + length, GFP_ATOMIC);
 	if (likely(skb)) {
 		skb_reserve(skb, HOMA_SKB_EXTRA);
 		skb_reset_transport_header(skb);
@@ -237,8 +236,11 @@ struct sk_buff *__homa_skb_alloc(int length)
  *            this packet.
  * @end:      Offset within the message of the byte just after the last
  *            one to include in this packet. The skb may actually end either
- *            before or after this offset; this value is modified to hold
- *            the actual end.
+ *            before this offset (if a single packet can't include enough
+ *            data to reach this offset) or after (to round up to a segment
+ *            boundary); the value is modified to hold the actual end. It is
+ *            set even if an error is returned (to the end the packet would
+ *            have had).
  * Return:    A pointer to the sk_buff, or a negative errno for error.
  */
 struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
@@ -246,7 +248,6 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 {
 	int msg_frags_left, bytes_left, bytes_to_skip, rem;
 	struct homa_sock *hsk = rpc->hsk;
-	struct homa_skb_info *homa_info;
 	skb_frag_t *msg_frag, *skb_frag;
 	struct skb_shared_info *shinfo;
 	u64 seg_index, num_segs;
@@ -254,10 +255,10 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	struct sk_buff *skb;
 	int err;
 
-	if (offset >= rpc->msgout.length)
-		return ERR_PTR(-EINVAL);
 	if (*end > rpc->msgout.length)
 		*end = rpc->msgout.length;
+	if (offset >= rpc->msgout.length)
+		return ERR_PTR(-EINVAL);
 
 	/* Find the location within rpc->msgin.frags of the data for the
 	 * first segment to output (skipping its homa_seg_hdr, since that
@@ -300,6 +301,8 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 	bytes_left = num_segs * (rpc->msgout.max_seg_data +
 				 sizeof(struct homa_seg_hdr)) -
 		     sizeof(struct homa_seg_hdr);
+	*end = min_t(u32, offset + num_segs * rpc->msgout.max_seg_data,
+		     rpc->msgout.length);
 
 	skb = __homa_skb_alloc(sizeof(struct homa_data_hdr));
 	if (unlikely(!skb))
@@ -371,6 +374,9 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 			err = -EINVAL;
 			goto error;
 		}
+		*end = min_t(u32,
+			     offset + num_segs * rpc->msgout.max_seg_data,
+			     rpc->msgout.length);
 		while (bytes_left < 0) {
 			skb_frag = &shinfo->frags[shinfo->nr_frags - 1];
 			if (-bytes_left < skb_frag_size(skb_frag)) {
@@ -384,8 +390,6 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 			shinfo->nr_frags--;
 		}
 	}
-	*end = min_t(u32, offset + num_segs * rpc->msgout.max_seg_data,
-		     rpc->msgout.length);
 
 	/* Fill in fields in shinfo. */
 	if (num_segs > 1) {
@@ -408,12 +412,6 @@ struct sk_buff *homa_tx_skb_alloc(struct homa_rpc *rpc, u32 offset, u32 *end)
 					   SKB_GSO_TCP_FIXEDID;
 #endif /* See strip.py */
 	}
-
-	/* Initialize homa_skb_info for the packet. */
-	homa_info = homa_get_skb_info(skb);
-	memset(homa_info, 0, sizeof(*homa_info));
-	homa_info->data_bytes = *end - offset;
-	homa_info->dont_defer = false;
 	return skb;
 
 error:
@@ -424,8 +422,9 @@ error:
 /**
  * homa_tx_skb_send() - Create and send one (GSO) data packet for an RPC. The
  * dimensions of the packet transmitted may change from those specified
- * in the argument depending on factors such as availability of GSO,
- * MTU, etc.
+ * in the arguments depending on factors such as availability of GSO,
+ * MTU, etc. If an error occurs, the packet is treated as lost (the RPC's
+ * state is updated as if it had been transmitted).
  * @rpc:         RPC for which to send the packet. This function releases
  *               and then re-requires rpc's lock, so the RPC could be
  *               dead when this function returns.
@@ -434,9 +433,8 @@ error:
  *               the caller would like included in the packet. Modified
  *               to hold the offset just after the last byte actually
  *               included in the packet.
- * Return:       0 for success, otherwise a negative errno.
  */
-int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
+void homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	__must_hold(rpc->bucket->lock)
 {
 	struct homa_route *route;
@@ -451,8 +449,12 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 #endif /* See strip.py */
 
 	skb = homa_tx_skb_alloc(rpc, offset, end);
-	if (IS_ERR(skb))
-		return PTR_ERR(skb);
+	if (IS_ERR(skb)) {
+		if (*end > rpc->msgout.next_xmit_offset)
+			rpc->msgout.next_xmit_offset = *end;
+		INC_METRIC(data_xmit_errors, 1);
+		return;
+	}
 
 #ifndef __STRIP__ /* See strip.py */
 	if (offset < rpc->msgout.next_xmit_offset) {
@@ -462,12 +464,11 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	} else {
 		priority = rpc->msgout.priority;
 	}
-	priority = rpc->hsk->homa->priority_map[priority];
 #endif /* See strip.py */
 #ifndef __UPSTREAM__ /* See strip.py */
 	h = (struct homa_data_hdr *)skb_transport_header(skb);
 	skb_offset = ntohl(h->seg.offset);
-	data_bytes = homa_get_skb_info(skb)->data_bytes;
+	data_bytes = homa_msg_bytes(skb);
 	queue = skb->queue_mapping;
 #endif /* See strip.py */
 
@@ -481,7 +482,8 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	err = homa_route_validate(rpc);
 	if (err != 0) {
 		kfree_skb_reason(skb, SKB_DROP_REASON_IP_OUTNOROUTES);
-		return err;
+		INC_METRIC(data_xmit_errors, 1);
+		return;
 	}
 	route = rpc->route;
 
@@ -502,13 +504,12 @@ int homa_tx_skb_send(struct homa_rpc *rpc, u32 offset, u32 *end)
 	if (err)
 		INC_METRIC(data_xmit_errors, 1);
 #else /* See strip.py */
-	err = homa_route_xmit(skb, rpc->hsk, route, 0);
+	homa_route_xmit(skb, rpc->hsk, route, 0);
 #endif /* See strip.py */
 	homa_route_release(route);
 	homa_rpc_lock(rpc);
 	tt_record4("Finished queueing packet: rpc id %llu, offset %d, len %d, qid %d",
 		   rpc->id, skb_offset, data_bytes, queue);
-	return err;
 }
 
 /**
@@ -653,9 +654,18 @@ void homa_xmit_data(struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
 	u32 xmit_offset, end;
+	int copied;
 
 	while (rpc->state != RPC_DEAD) {
 		xmit_offset = rpc->msgout.next_xmit_offset;
+#ifndef __STRIP__ /* See strip.py */
+		if (xmit_offset == 0 && !READ_ONCE(rpc->msgout.active) &&
+		    !homa_tx_activate(rpc))
+			break;
+#endif /* See strip.py */
+
+		/* Pairs with smp_store_release in homa_tx_copy_from_user. */
+		copied = smp_load_acquire(&rpc->msgout.copied_from_user);
 #ifndef __STRIP__ /* See strip.py */
 		if (xmit_offset >= rpc->msgout.granted) {
 			tt_record3("homa_xmit_data stopping at offset %d for id %u: granted is %d",
@@ -682,21 +692,17 @@ void homa_xmit_data(struct homa_rpc *rpc)
 		 * the message or remaining unscheduled data doesn't fill a
 		 * max packet).
 		 */
-		if (xmit_offset + rpc->msgout.max_gso_data >
-		    rpc->msgout.copied_from_user &&
-		    rpc->msgout.copied_from_user < rpc->msgout.length &&
+		if (xmit_offset + rpc->msgout.max_gso_data > copied &&
+		    copied < rpc->msgout.length &&
 		    !(xmit_offset < rpc->msgout.unscheduled &&
-		      rpc->msgout.copied_from_user >=
-		      rpc->msgout.unscheduled))
+		      copied >= rpc->msgout.unscheduled))
 			break;
 #else /* See strip.py */
-		if (xmit_offset + rpc->msgout.max_gso_data >
-		    rpc->msgout.copied_from_user &&
-		    rpc->msgout.copied_from_user < rpc->msgout.length)
+		if (xmit_offset + rpc->msgout.max_gso_data > copied &&
+		    copied < rpc->msgout.length)
 			break;
 #endif /* See strip.py */
-		if (homa_tx_skb_send(rpc, xmit_offset, &end) != 0)
-			break;
+		homa_tx_skb_send(rpc, xmit_offset, &end);
 #ifndef __STRIP__ /* See strip.py */
 		if (homa_is_client(rpc->id)) {
 			INC_METRIC(client_request_bytes_done, end - xmit_offset);
@@ -712,7 +718,168 @@ void homa_xmit_data(struct homa_rpc *rpc)
 		}
 #endif /* See strip.py */
 	}
+
+#ifndef __STRIP__ /* See strip.py */
+	/* If the message has been fully transmitted, must clean up info
+	 * related to active messages (there could still be packets queued
+	 * in homa_qdisc, but their high SRPT priority will get them out soon).
+	 */
+	if (READ_ONCE(rpc->msgout.active) &&
+	    rpc->msgout.next_xmit_offset >= rpc->msgout.length)
+		homa_tx_active_cleanup(rpc);
+#endif /* See strip.py */
 }
+
+#ifndef __STRIP__ /* See strip.py */
+/**
+ * homa_tx_precedes() - Determine which of two RPCs has higher SRPT
+ * priority for transmission (ties go to the older message).
+ * @rpc1:    RPC to compare.
+ * @rpc2:    RPC to compare; must be different from @rpc1.
+ * Return:   True if @rpc1 should be transmitted before @rpc2, false if
+ *           @rpc2 should be transmitted before @rpc1.
+ */
+bool homa_tx_precedes(struct homa_rpc *rpc1, struct homa_rpc *rpc2)
+{
+	int left1 = rpc1->msgout.length - rpc1->msgout.next_xmit_offset;
+	int left2 = rpc2->msgout.length - rpc2->msgout.next_xmit_offset;
+
+	if (left1 != left2)
+		return left1 < left2;
+	return rpc1->msgout.init_time < rpc2->msgout.init_time;
+}
+
+/**
+ * homa_tx_activate() - Invoked before transmitting the first packet of an
+ * outgoing message. Decides whether the message can become active now,
+ * given homa->max_active_sched_tx.
+ * @rpc:     RPC whose outgoing message is about to start transmission.
+ *           Must be locked by caller.
+ * Return:   True means the message may be transmitted now; false means
+ *           it must not be transmitted (@rpc has been queued and will be
+ *           transmitted later).
+ */
+bool homa_tx_activate(struct homa_rpc *rpc)
+	__must_hold(rpc->bucket->lock)
+{
+	struct homa *homa = rpc->hsk->homa;
+	struct homa_rpc *other;
+	bool result = true;
+
+	/* Limits apply only to messages that need grants. */
+	if (rpc->msgout.unscheduled >= rpc->msgout.length)
+		return true;
+
+	spin_lock_bh(&homa->tx_lock);
+	if (rpc->msgout.active)
+		goto done;
+	if (homa->tx_num_active < homa->max_active_sched_tx &&
+	    list_empty(&homa->tx_inactive_rpcs)) {
+		WRITE_ONCE(rpc->msgout.active, true);
+		homa->tx_num_active++;
+		tt_record2("homa_tx_activate made id %d active, tx_num_active %d",
+			   rpc->id, homa->tx_num_active);
+		goto done;
+	}
+	result = false;
+	if (!list_empty(&rpc->tx_inactive_links))
+		goto done;
+	list_for_each_entry(other, &homa->tx_inactive_rpcs,
+			    tx_inactive_links) {
+		if (homa_tx_precedes(rpc, other))
+			break;
+	}
+	list_add_tail(&rpc->tx_inactive_links, &other->tx_inactive_links);
+	tt_record3("homa_tx_activate deferred id %d, length %d, tx_num_active %d",
+		   rpc->id, rpc->msgout.length, homa->tx_num_active);
+
+	/* Room may exist if tx_activate_work hasn't run yet; it will choose
+	 * the best inactive message.
+	 */
+	if (homa->tx_num_active < homa->max_active_sched_tx)
+		queue_work(system_bh_wq, &homa->tx_activate_work);
+
+done:
+	spin_unlock_bh(&homa->tx_lock);
+	return result;
+}
+
+/**
+ * homa_tx_active_cleanup() - Invoked when an outgoing message has been
+ * completely transmitted or its RPC has ended. If the message was active,
+ * it no longer counts against homa->max_active_sched_tx; if it was waiting,
+ * it is removed from homa->tx_inactive_rpcs. It is safe to invoke this
+ * multiple times for the same RPC.
+ * @rpc:     RPC whose outgoing message is finished. The caller must ensure
+ *           that the RPC cannot be freed during this call (e.g., by
+ *           locking it), but need not lock it.
+ */
+void homa_tx_active_cleanup(struct homa_rpc *rpc)
+{
+	struct homa *homa = rpc->hsk->homa;
+
+	if (!READ_ONCE(rpc->msgout.active) &&
+	    list_empty_careful(&rpc->tx_inactive_links))
+		return;
+
+	spin_lock_bh(&homa->tx_lock);
+	list_del_init(&rpc->tx_inactive_links);
+	if (rpc->msgout.active) {
+		WRITE_ONCE(rpc->msgout.active, false);
+		homa->tx_num_active--;
+		tt_record2("homa_tx_active_cleanup released id %d, tx_num_active %d",
+			   rpc->id, homa->tx_num_active);
+		if (!list_empty(&homa->tx_inactive_rpcs))
+			queue_work(system_bh_wq, &homa->tx_activate_work);
+	}
+	spin_unlock_bh(&homa->tx_lock);
+}
+
+/**
+ * homa_tx_activate_worker() - Invoked through the work queue mechanism to make
+ * messages in homa->tx_inactive_rpcs active, while there is room for them,
+ * and start their transmission.
+ * @work:    The tx_activate_work field of a struct homa.
+ */
+void homa_tx_activate_worker(struct work_struct *work)
+{
+	struct homa *homa = container_of(work, struct homa, tx_activate_work);
+	struct homa_rpc *rpc;
+
+	while (1) {
+		spin_lock_bh(&homa->tx_lock);
+		if (list_empty(&homa->tx_inactive_rpcs) ||
+		    homa->tx_num_active >= homa->max_active_sched_tx) {
+			spin_unlock_bh(&homa->tx_lock);
+			break;
+		}
+		rpc = list_first_entry(&homa->tx_inactive_rpcs,
+				       struct homa_rpc, tx_inactive_links);
+		list_del_init(&rpc->tx_inactive_links);
+		WRITE_ONCE(rpc->msgout.active, true);
+		homa->tx_num_active++;
+		tt_record2("homa_tx_activate_worker made id %d active, tx_num_active %d",
+			   rpc->id, homa->tx_num_active);
+
+		/* Being in tx_inactive_rpcs kept the RPC from being freed;
+		 * need a reference to keep it alive once tx_lock is released.
+		 */
+		homa_rpc_hold(rpc);
+		spin_unlock_bh(&homa->tx_lock);
+
+		homa_rpc_lock(rpc);
+		/* If the RPC ended after leaving tx_inactive_rpcs,
+		 * homa_rpc_end may have missed the active flag.
+		 */
+		if (rpc->state == RPC_DEAD)
+			homa_tx_active_cleanup(rpc);
+		else
+			homa_xmit_data(rpc);
+		homa_rpc_unlock(rpc);
+		homa_rpc_put(rpc);
+	}
+}
+#endif /* See strip.py */
 
 /**
  * homa_resend_data() - This function is invoked as part of handling RESEND
@@ -722,24 +889,19 @@ void homa_xmit_data(struct homa_rpc *rpc)
  * @start:    Offset within @rpc->msgout of the first byte to retransmit.
  * @end:      Offset within @rpc->msgout of the byte just after the last one
  *            to retransmit.
- * Return:    0 for success, otherwise a negative errno.
  */
-int homa_resend_data(struct homa_rpc *rpc, int start, int end)
+void homa_resend_data(struct homa_rpc *rpc, int start, int end)
 	__must_hold(rpc->bucket->lock)
 {
 	u32 offset, pkt_end;
-	int err = 0;
 
 	for (offset = start; offset < end; offset = pkt_end) {
 		pkt_end = end;
-		err = homa_tx_skb_send(rpc, offset, &pkt_end);
-		if (err != 0)
-			break;
+		homa_tx_skb_send(rpc, offset, &pkt_end);
 		INC_METRIC(resent_packets, 1);
 		if (rpc->state == RPC_DEAD)
 			break;
 	}
-	return err;
 }
 
 /**

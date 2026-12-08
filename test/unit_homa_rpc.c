@@ -424,6 +424,21 @@ TEST_F(homa_rpc, homa_rpc_end__already_dead)
 	homa_rpc_end(crpc);
 	EXPECT_STREQ("", unit_log_get());
 }
+#ifndef __STRIP__ /* See strip.py */
+TEST_F(homa_rpc, homa_rpc_end__deactivate_tx_message)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 20000, 100);
+
+	ASSERT_NE(NULL, crpc);
+	crpc->msgout.active = true;
+	self->homa.tx_num_active = 1;
+	homa_rpc_end(crpc);
+	EXPECT_FALSE(crpc->msgout.active);
+	EXPECT_EQ(0, self->homa.tx_num_active);
+}
+#endif /* See strip.py */
 TEST_F(homa_rpc, homa_rpc_end__remove_from_ready_rpcs)
 {
 	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
@@ -434,6 +449,20 @@ TEST_F(homa_rpc, homa_rpc_end__remove_from_ready_rpcs)
 	EXPECT_EQ(1, unit_list_length(&self->hsk.ready_rpcs));
 	homa_rpc_end(crpc);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.ready_rpcs));
+	EXPECT_TRUE(list_empty(&crpc->ready_links));
+}
+TEST_F(homa_rpc, homa_rpc_end__not_in_ready_rpcs)
+{
+	struct homa_rpc *crpc = unit_client_rpc(&self->hsk,
+			UNIT_OUTGOING, self->client_ip, self->server_ip,
+			self->server_port, self->client_id, 1000, 100);
+
+	ASSERT_NE(NULL, crpc);
+	EXPECT_TRUE(list_empty(&crpc->ready_links));
+
+	mock_trylock_errors = 0xffff;
+	homa_rpc_end(crpc);
+	IF_NO_STRIP(EXPECT_EQ(0, homa_metrics_per_cpu()->recv_lock_misses));
 }
 TEST_F(homa_rpc, homa_rpc_end__remove_from_pool_wait_list)
 {

@@ -1,0 +1,51 @@
+# Build homa.ko and util, and run the unit tests, both for the module as
+# it is and (optionally) stripped (__STRIP__=1). The calling job sets up
+# the kernel tree first (e.g. actions/checkout) and exports its location
+# as KDIR; other build settings (e.g. KBUILD_MODPOST_WARN) also come from
+# the job's environment.
+name: Build and test Homa
+description: Build homa.ko and util, and run the unit tests, plain and (optionally) stripped.
+
+inputs:
+  stripped:
+    description: Build and unit-test the stripped version of Homa
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Build homa.ko
+      shell: bash
+      run: make
+
+    # Build only: running these tools needs a loaded Homa module.
+    - name: Build util
+      shell: bash
+      run: make -C util -j$(nproc)
+
+    - name: Unit tests (IPv6)
+      shell: bash
+      run: make -C test -j$(nproc) unit && cd test && ./unit
+
+    - name: Unit tests (IPv4)
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: cd test && ./unit --ipv4
+
+    # The stripped version (__STRIP__=1), with the same kernel.
+    - name: Build homa.ko (stripped)
+      if: ${{ !cancelled() && inputs.stripped == 'true' }}
+      shell: bash
+      run: make __STRIP__=1
+
+    # Clean first: both versions of the unit tests use the same object files.
+    - name: Unit tests, stripped (IPv6)
+      if: ${{ !cancelled() && inputs.stripped == 'true' }}
+      shell: bash
+      run: make -C test clean && make -C test -j$(nproc) __STRIP__=1 unit && cd test && ./unit
+
+    - name: Unit tests, stripped (IPv4)
+      if: ${{ !cancelled() && inputs.stripped == 'true' }}
+      shell: bash
+      run: cd test && ./unit --ipv4

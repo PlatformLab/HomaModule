@@ -22,6 +22,26 @@
 #define _HOMA_QDISC_H
 
 /**
+ * struct homa_qdisc_skb_cb - Homa's private information for a packet that
+ * is passing through a homa_qdisc. It is stored in qdisc_skb_cb(skb)->data,
+ * which is reserved for the qdisc that currently owns the packet; it is
+ * only meaningful from the time a packet reaches homa_qdisc_enqueue until
+ * the packet leaves the qdisc. Use homa_qdisc_cb() to access it.
+ */
+struct homa_qdisc_skb_cb {
+	/**
+	 * @dont_defer_skb: If this field holds the address of the skb
+	 * itself, it means the pacer is transmitting the packet after
+	 * deferring it, so homa_qdisc_enqueue should pass it along without
+	 * considering NIC congestion. An address is used rather than a boolean
+	 * because this memory is not initialized when a packet first arrives
+	 * at the qdisc (it holds leftovers from the IP layer, which also uses
+	 * skb->cb); those leftovers will not match the skb's own address.
+	 */
+	struct sk_buff *dont_defer_skb;
+};
+
+/**
  * struct homa_qdisc - Contains Homa-specific data for a single instance of
  * the homa queuing discipline.
  */
@@ -401,6 +421,17 @@ int             homa_qdisc_xmit_deferred_homa(struct homa_qdisc_dev *qdev);
 int             homa_qdisc_xmit_deferred_tcp(struct homa_qdisc_dev *qdev);
 void            homa_rcu_kfree(void *object);
 void            homa_rcu_kfree_callback(struct rcu_head *head);
+
+/**
+ * homa_qdisc_cb() - Return Homa's qdisc-private information for a packet.
+ * @skb:     Packet whose information is desired.
+ * Return:   See above.
+ */
+static inline struct homa_qdisc_skb_cb *homa_qdisc_cb(struct sk_buff *skb)
+{
+	qdisc_cb_private_validate(skb, sizeof(struct homa_qdisc_skb_cb));
+	return (struct homa_qdisc_skb_cb *)qdisc_skb_cb(skb)->data;
+}
 
 /**
  * homa_qdisc_from_priv() - Given a pointer to qdisc private data (e.g. a

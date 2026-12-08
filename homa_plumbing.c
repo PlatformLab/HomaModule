@@ -289,6 +289,13 @@ struct ctl_table homa_ctl_table[] = {
 		.proc_handler	= homa_dointvec
 	},
 	{
+		.procname	= "max_active_sched_tx",
+		.data		= OFFSET(max_active_sched_tx),
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= homa_dointvec
+	},
+	{
 		.procname	= "max_dead_frags",
 		.data		= OFFSET(max_dead_frags),
 		.maxlen		= sizeof(int),
@@ -640,7 +647,7 @@ int __init homa_load(void)
 	init_qdisc = true;
 #endif /* See strip.py */
 
-	timer_kthread = kthread_run(homa_timer_main, homa, "homa_timer");
+	timer_kthread = kthread_create(homa_timer_main, homa, "homa_timer");
 	if (IS_ERR(timer_kthread)) {
 		status = PTR_ERR(timer_kthread);
 		pr_err("couldn't create Homa timer thread: error %d\n",
@@ -655,6 +662,7 @@ int __init homa_load(void)
 #ifndef __UPSTREAM__ /* See strip.py */
 	tt_set_temp(homa->temp);
 #endif /* See strip.py */
+	wake_up_process(timer_kthread);
 
 	return 0;
 
@@ -773,18 +781,18 @@ int homa_bind(struct socket *sock, struct SOCKADDR *addr, int addr_len)
 	int port = 0;
 
 	if (unlikely(addr->sa_family != sock->sk->sk_family)) {
-		hsk->error_msg = "address family in bind address didn't match socket";
+		homa_sock_set_msg(hsk, "address family in bind address didn't match socket");
 		return -EAFNOSUPPORT;
 	}
 	if (addr_in->in6.sin6_family == AF_INET6) {
 		if (addr_len < sizeof(struct sockaddr_in6)) {
-			hsk->error_msg = "ipv6 address too short";
+			homa_sock_set_msg(hsk, "ipv6 address too short");
 			return -EINVAL;
 		}
 		port = ntohs(addr_in->in6.sin6_port);
 	} else if (addr_in->in4.sin_family == AF_INET) {
 		if (addr_len < sizeof(struct sockaddr_in)) {
-			hsk->error_msg = "ipv4 address too short";
+			homa_sock_set_msg(hsk, "ipv4 address too short");
 			return -EINVAL;
 		}
 		port = ntohs(addr_in->in4.sin_port);
@@ -842,12 +850,12 @@ int homa_ioc_abort(struct socket *sock, unsigned long arg)
 	int ret = 0;
 
 	if (unlikely(copy_from_user(&args, (void __user *)arg, sizeof(args)))) {
-		hsk->error_msg = "invalid address for homa_abort_args";
+		homa_sock_set_msg(hsk, "invalid address for homa_abort_args");
 		return -EFAULT;
 	}
 
 	if (args._pad1 || args._pad2[0] || args._pad2[1]) {
-		hsk->error_msg = "reserved fields in homa_abort_args must be zero";
+		homa_sock_set_msg(hsk, "reserved fields in homa_abort_args must be zero");
 		return -EINVAL;
 	}
 	if (args.id == 0) {
@@ -857,7 +865,7 @@ int homa_ioc_abort(struct socket *sock, unsigned long arg)
 
 	rpc = homa_rpc_find_client(hsk, args.id);
 	if (!rpc) {
-		hsk->error_msg = "RPC identifier did not match any existing RPC";
+		homa_sock_set_msg(hsk, "RPC identifier did not match any existing RPC");
 		return -EINVAL;
 	}
 	if (args.error == 0)
@@ -894,12 +902,12 @@ int homa_ioc_info(struct socket *sock, unsigned long arg)
 
 	if (unlikely(copy_from_user(&hinfo, (void __user *)arg,
 				    sizeof(hinfo)))) {
-		hsk->error_msg = "invalid address for homa_info";
+		homa_sock_set_msg(hsk, "invalid address for homa_info");
 		return -EFAULT;
 	}
 
 	if (!homa_protect_rpcs(hsk)) {
-		hsk->error_msg = "socket has been shut down";
+		homa_sock_set_msg(hsk, "socket has been shut down");
 		return -ESHUTDOWN;
 	}
 	hinfo.bpool_avail_bytes = homa_pool_avail_bytes(hsk->buffer_pool);
@@ -967,7 +975,7 @@ int homa_ioc_info(struct socket *sock, unsigned long arg)
 		homa_rpc_unlock(rpc);
 		if (dst && bytes_avl >= sizeof(rinfo) && result == 0) {
 			if (copy_to_user(dst, &rinfo, sizeof(rinfo))) {
-				hsk->error_msg = "couldn't copy homa_rpc_info to user space: invalid or read-only address?";
+				homa_sock_set_msg(hsk, "couldn't copy homa_rpc_info to user space: invalid or read-only address?");
 				result = -EFAULT;
 			}
 			dst += sizeof(rinfo);
@@ -977,10 +985,11 @@ int homa_ioc_info(struct socket *sock, unsigned long arg)
 	}
 	kfree(rpcs);
 
-	snprintf(hinfo.error_msg, HOMA_ERROR_MSG_SIZE, "%s", hsk->error_msg);
+	snprintf(hinfo.error_msg, HOMA_ERROR_MSG_SIZE, "%s",
+		 READ_ONCE(hsk->error_msg));
 
 	if (copy_to_user((void __user *)arg, &hinfo, sizeof(hinfo))) {
-		hsk->error_msg = "couldn't copy homa_info to user space: read-only address?";
+		homa_sock_set_msg(hsk, "couldn't copy homa_info to user space: read-only address?");
 		return -EFAULT;
 	}
 	return result;
@@ -1002,21 +1011,21 @@ int homa_ioc_release(struct socket *sock, unsigned long arg)
 	int result = 0;
 
 	if (copy_from_user(&args, (void __user *)arg, sizeof(args))) {
-		hsk->error_msg = "invalid address for HOMAIOCRELEASE arguments";
+		homa_sock_set_msg(hsk, "invalid address for HOMAIOCRELEASE arguments");
 		return -EFAULT;
 	}
 	if (args.reserved || args.num_bpages > HOMA_MAX_BPAGES) {
-		hsk->error_msg = "invalid HOMAIOCRELEASE arguments";
+		homa_sock_set_msg(hsk, "invalid HOMAIOCRELEASE arguments");
 		return -EINVAL;
 	}
 	if (!homa_pool_exists(hsk->buffer_pool)) {
-		hsk->error_msg = "SO_HOMA_RECVBUF socket option has not been set";
+		homa_sock_set_msg(hsk, "SO_HOMA_RECVBUF socket option has not been set");
 		return -EINVAL;
 	}
 	result = homa_pool_free_bufs(hsk->buffer_pool, args.num_bpages,
 				     args.bpage_offsets);
 	if (result)
-		hsk->error_msg = "error while releasing buffer pages";
+		homa_sock_set_msg(hsk, "error while releasing buffer pages");
 	return result;
 }
 
@@ -1053,7 +1062,7 @@ int homa_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
 		return homa_ioc_release(sock, arg);
 	if (cmd == HOMAIOCINFO)
 		return homa_ioc_info(sock, arg);
-	homa_sk(sock->sk)->error_msg = "ioctl opcode isn't supported by Homa";
+	homa_sock_set_msg(homa_sk(sock->sk), "ioctl opcode isn't supported by Homa");
 	return -EINVAL;
 }
 
@@ -1087,7 +1096,7 @@ int homa_setsockopt(struct sock *sk, int level, int optname,
 	int ret;
 
 	if (level != IPPROTO_HOMA) {
-		hsk->error_msg = "homa_setsockopt invoked with level not IPPROTO_HOMA";
+		homa_sock_set_msg(hsk, "homa_setsockopt invoked with level not IPPROTO_HOMA");
 		return -ENOPROTOOPT;
 	}
 
@@ -1099,12 +1108,12 @@ int homa_setsockopt(struct sock *sk, int level, int optname,
 #endif /* See strip.py */
 
 		if (optlen != sizeof(args)) {
-			hsk->error_msg = "invalid optlen argument: must be sizeof(struct homa_rcvbuf_args)";
+			homa_sock_set_msg(hsk, "invalid optlen argument: must be sizeof(struct homa_rcvbuf_args)");
 			return -EINVAL;
 		}
 
 		if (unlikely(copy_from_sockptr(&args, optval, optlen))) {
-			hsk->error_msg = "invalid address for homa_rcvbuf_args";
+			homa_sock_set_msg(hsk, "invalid address for homa_rcvbuf_args");
 			return -EFAULT;
 		}
 
@@ -1116,7 +1125,7 @@ int homa_setsockopt(struct sock *sk, int level, int optname,
 				   sizeof(probe)) ||
 		    copy_to_user(u64_to_user_ptr(args.start), &probe,
 				 sizeof(probe))) {
-			hsk->error_msg = "receive buffer region is not writable";
+			homa_sock_set_msg(hsk, "receive buffer region is not writable");
 			return -EFAULT;
 		}
 
@@ -1129,12 +1138,12 @@ int homa_setsockopt(struct sock *sk, int level, int optname,
 		int arg;
 
 		if (optlen != sizeof(arg)) {
-			hsk->error_msg = "invalid optlen argument: must be sizeof(int)";
+			homa_sock_set_msg(hsk, "invalid optlen argument: must be sizeof(int)");
 			return -EINVAL;
 		}
 
 		if (unlikely(copy_from_sockptr(&arg, optval, optlen))) {
-			hsk->error_msg = "invalid address for SO_HOMA_SERVER value";
+			homa_sock_set_msg(hsk, "invalid address for SO_HOMA_SERVER value");
 			return -EFAULT;
 		}
 
@@ -1144,7 +1153,7 @@ int homa_setsockopt(struct sock *sk, int level, int optname,
 			hsk->is_server = false;
 		ret = 0;
 	} else {
-		hsk->error_msg = "setsockopt option not supported by Homa";
+		homa_sock_set_msg(hsk, "setsockopt option not supported by Homa");
 		ret = -ENOPROTOOPT;
 	}
 	return ret;
@@ -1172,17 +1181,17 @@ int homa_getsockopt(struct sock *sk, int level, int optname,
 	int len;
 
 	if (unlikely(copy_from_user(&len, optlen, sizeof(int)))) {
-		hsk->error_msg = "invalid address for optlen argument to getsockopt";
+		homa_sock_set_msg(hsk, "invalid address for optlen argument to getsockopt");
 		return -EFAULT;
 	}
 
 	if (level != IPPROTO_HOMA) {
-		hsk->error_msg = "homa_getsockopt invoked with level not IPPROTO_HOMA";
+		homa_sock_set_msg(hsk, "homa_getsockopt invoked with level not IPPROTO_HOMA");
 		return -ENOPROTOOPT;
 	}
 	if (optname == SO_HOMA_RCVBUF) {
 		if (len < sizeof(rcvbuf_args)) {
-			hsk->error_msg = "invalid optlen argument: must be sizeof(struct homa_rcvbuf_args)";
+			homa_sock_set_msg(hsk, "invalid optlen argument: must be sizeof(struct homa_rcvbuf_args)");
 			return -EINVAL;
 		}
 
@@ -1193,7 +1202,7 @@ int homa_getsockopt(struct sock *sk, int level, int optname,
 		result = &rcvbuf_args;
 	} else if (optname == SO_HOMA_SERVER) {
 		if (len < sizeof(is_server)) {
-			hsk->error_msg = "invalid optlen argument: must be sizeof(int)";
+			homa_sock_set_msg(hsk, "invalid optlen argument: must be sizeof(int)");
 			return -EINVAL;
 		}
 
@@ -1201,17 +1210,17 @@ int homa_getsockopt(struct sock *sk, int level, int optname,
 		len = sizeof(is_server);
 		result = &is_server;
 	} else {
-		hsk->error_msg = "getsockopt option not supported by Homa";
+		homa_sock_set_msg(hsk, "getsockopt option not supported by Homa");
 		return -ENOPROTOOPT;
 	}
 
 	if (copy_to_user(optlen, &len, sizeof(int))) {
-		hsk->error_msg = "couldn't update optlen argument to getsockopt: read-only?";
+		homa_sock_set_msg(hsk, "couldn't update optlen argument to getsockopt: read-only?");
 		return -EFAULT;
 	}
 
 	if (copy_to_user(optval, result, len)) {
-		hsk->error_msg = "couldn't update optval argument to getsockopt: read-only?";
+		homa_sock_set_msg(hsk, "couldn't update optval argument to getsockopt: read-only?");
 		return -EFAULT;
 	}
 
@@ -1245,20 +1254,20 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 
 	addr = (union sockaddr_in_union *)msg->msg_name;
 	if (!addr) {
-		hsk->error_msg = "no msg_name passed to sendmsg";
+		homa_sock_set_msg(hsk, "no msg_name passed to sendmsg");
 		result = -EINVAL;
 		goto error;
 	}
 
 	if (unlikely(copy_from_user(&args, (void __user *)msg->msg_control,
 				    sizeof(args)))) {
-		hsk->error_msg = "invalid address for msg_control argument to sendmsg";
+		homa_sock_set_msg(hsk, "invalid address for msg_control argument to sendmsg");
 		result = -EFAULT;
 		goto error;
 	}
 	if (args.flags & ~HOMA_SENDMSG_VALID_FLAGS ||
 	    args.reserved != 0) {
-		hsk->error_msg = "reserved fields in homa_sendmsg_args must be zero";
+		homa_sock_set_msg(hsk, "reserved fields in homa_sendmsg_args must be zero");
 		result = -EINVAL;
 		goto error;
 	}
@@ -1271,25 +1280,25 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 	}
 
 	if (addr->sa.sa_family != sk->sk_family) {
-		hsk->error_msg = "address family in sendmsg address must match the socket";
+		homa_sock_set_msg(hsk, "address family in sendmsg address must match the socket");
 		result = -EAFNOSUPPORT;
 		goto error;
 	}
 	if (msg->msg_namelen < sizeof(struct sockaddr_in) ||
 	    (msg->msg_namelen < sizeof(struct sockaddr_in6) &&
 	     addr->in6.sin6_family == AF_INET6)) {
-		hsk->error_msg = "msg_namelen too short";
+		homa_sock_set_msg(hsk, "msg_namelen too short");
 		result = -EINVAL;
 		goto error;
 	}
 
 	if (unlikely(msg->msg_iter.count == 0)) {
-		hsk->error_msg = "message has length zero";
+		homa_sock_set_msg(hsk, "message has length zero");
 		result = -EINVAL;
 		goto error;
 	}
 	if (unlikely(msg->msg_iter.count > HOMA_MAX_MESSAGE_LENGTH)) {
-		hsk->error_msg = "message length exceeded HOMA_MAX_MESSAGE_LENGTH";
+		homa_sock_set_msg(hsk, "message length exceeded HOMA_MAX_MESSAGE_LENGTH");
 		result = -EINVAL;
 		goto error;
 	}
@@ -1324,7 +1333,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		if (unlikely(copy_to_user((void __user *)msg->msg_control, &args,
 					  sizeof(args)))) {
 			homa_rpc_lock(rpc);
-			hsk->error_msg = "couldn't update homa_sendmsg_args argument to sendmsg: read-only?";
+			homa_sock_set_msg(hsk, "couldn't update homa_sendmsg_args argument to sendmsg: read-only?");
 			result = -EFAULT;
 			goto error;
 		}
@@ -1343,7 +1352,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		tt_record4("homa_sendmsg response, id %llu, port %d, pid %d, length %d",
 			   args.id, hsk->port, current->pid, length);
 		if (args.completion_cookie != 0) {
-			hsk->error_msg = "completion_cookie must be zero when sending responses";
+			homa_sock_set_msg(hsk, "completion_cookie must be zero when sending responses");
 			result = -EINVAL;
 			goto error;
 		}
@@ -1359,12 +1368,12 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		}
 		homa_rpc_hold(rpc);
 		if (rpc->error) {
-			hsk->error_msg = "RPC has failed, so can't send response";
+			homa_sock_set_msg(hsk, "RPC has failed, so can't send response");
 			result = rpc->error;
 			goto error;
 		}
 		if (rpc->state != RPC_IN_SERVICE) {
-			hsk->error_msg = "RPC is not in a state where a response can be sent";
+			homa_sock_set_msg(hsk, "RPC is not in a state where a response can be sent");
 			result = -EINVAL;
 			goto error_dont_end_rpc;
 		}
@@ -1375,7 +1384,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 			goto error;
 		result = homa_tx_copy_from_user(rpc, &msg->msg_iter, true);
 		if (result && rpc->state != RPC_DEAD) {
-			hsk->error_msg = "error copying response message data from user space";
+			homa_sock_set_msg(hsk, "error copying response message data from user space");
 			goto error;
 		}
 		homa_rpc_put(rpc);
@@ -1438,32 +1447,32 @@ int homa_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int flags,
 		/* This test isn't strictly necessary, but it provides a
 		 * hook for testing kernel call times.
 		 */
-		hsk->error_msg = "no msg_control passed to recvmsg";
+		homa_sock_set_msg(hsk, "no msg_control passed to recvmsg");
 		return -EINVAL;
 	}
 	if (msg->msg_controllen != sizeof(control)) {
-		hsk->error_msg = "invalid msg_controllen in recvmsg";
+		homa_sock_set_msg(hsk, "invalid msg_controllen in recvmsg");
 		return -EINVAL;
 	}
 	if (unlikely(copy_from_user(&control, msg->msg_control_user,
 				    sizeof(control)))) {
-		hsk->error_msg = "invalid address for msg_control argument to recvmsg";
+		homa_sock_set_msg(hsk, "invalid address for msg_control argument to recvmsg");
 		return -EFAULT;
 	}
 	control.completion_cookie = 0;
 
 	if (control.num_bpages > HOMA_MAX_BPAGES) {
-		hsk->error_msg = "num_pages exceeds HOMA_MAX_BPAGES";
+		homa_sock_set_msg(hsk, "num_pages exceeds HOMA_MAX_BPAGES");
 		result = -EINVAL;
 		goto done;
 	}
 	if (control.reserved != 0) {
-		hsk->error_msg = "reserved fields in homa_recvmsg_args must be zero";
+		homa_sock_set_msg(hsk, "reserved fields in homa_recvmsg_args must be zero");
 		result = -EINVAL;
 		goto done;
 	}
 	if (!homa_pool_exists(hsk->buffer_pool)) {
-		hsk->error_msg = "SO_HOMA_RECVBUF socket option has not been set";
+		homa_sock_set_msg(hsk, "SO_HOMA_RECVBUF socket option has not been set");
 		result = -EINVAL;
 		goto done;
 	}
@@ -1471,21 +1480,21 @@ int homa_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int flags,
 				     control.bpage_offsets);
 	control.num_bpages = 0;
 	if (result != 0) {
-		hsk->error_msg = "error while releasing buffer pages";
+		homa_sock_set_msg(hsk, "error while releasing buffer pages");
 		goto done;
 	}
 
 	if (control.id != 0) {
 		rpc = homa_rpc_find_client(hsk, control.id); /* Locks RPC. */
 		if (!rpc) {
-			hsk->error_msg = "invalid RPC id passed to recvmsg";
+			homa_sock_set_msg(hsk, "invalid RPC id passed to recvmsg");
 			result = -EINVAL;
 			goto done;
 		}
 		homa_rpc_hold(rpc);
 		result = homa_wait_private(rpc, noblock);
 		if (result != 0) {
-			hsk->error_msg = "error while waiting for private RPC to complete";
+			homa_sock_set_msg(hsk, "error while waiting for private RPC to complete");
 			control.id = 0;
 			goto done;
 		}
@@ -1496,14 +1505,14 @@ int homa_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int flags,
 			 * prevented us from finding an RPC to return. Errors
 			 * in the RPC itself are handled below.
 			 */
-			hsk->error_msg = "error while waiting for shared RPC to complete";
+			homa_sock_set_msg(hsk, "error while waiting for shared RPC to complete");
 			result = PTR_ERR(rpc);
 			rpc = NULL;
 			goto done;
 		}
 	}
 	if (rpc->error) {
-		hsk->error_msg = "RPC failed";
+		homa_sock_set_msg(hsk, "RPC failed");
 		result = rpc->error;
 	} else {
 		result = rpc->msgin.length;
@@ -1597,7 +1606,7 @@ done:
 
 	if (unlikely(copy_to_user(msg->msg_control_user,
 				  &control, sizeof(control)))) {
-		hsk->error_msg = "couldn't update homa_recvmsg_args argument to recvmsg: read-only?";
+		homa_sock_set_msg(hsk, "couldn't update homa_recvmsg_args argument to recvmsg: read-only?");
 		result = -EFAULT;
 	}
 
@@ -1940,7 +1949,8 @@ int homa_dointvec(struct ctl_table *table, int write,
 			homa->bpage_lease_usecs = 0;
 		/* busy_usecs:          no constraints */
 		/* cutoff_version:      no constraints */
-		/* dead_frags_limit:    no constraints */
+		if (homa->dead_frags_limit < 0)
+			homa->dead_frags_limit = 0;
 		if (homa->drop_bits < 0)
 			homa->drop_bits = 0;
 		/* gro_busy_usecs:      no constraints */
@@ -1949,7 +1959,10 @@ int homa_dointvec(struct ctl_table *table, int write,
 		/* hijack_tcp:          no constraints */
 		if (homa->link_mbps < 1)
 			homa->link_mbps = 1;
-		/* max_dead_frags:      no constraints */
+		if (homa->max_active_sched_tx < 1)
+			homa->max_active_sched_tx = 1;
+		if (homa->max_dead_frags < 0)
+			homa->max_dead_frags = 0;
 		if (homa->max_gro_skbs < 1)
 			homa->max_gro_skbs = 1;
 		/* max_gso_size:        no constraints */

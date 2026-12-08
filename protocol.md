@@ -33,7 +33,9 @@ a packet for an RPC that is unknown to it.
 
 **BUSY**: sent as a response to a RESEND packet when the sender is not
 willing to transmit data for this message right now (e.g. because it has
-other higher-priority messages to transmit). Used to prevent timeouts.
+other higher-priority messages to transmit). Also sent periodically by a
+client that is intentionally not granting a response message. Used to
+prevent timeouts.
 
 **CUTOFFS**: contains new values for the priority cutoffs the recipient
 should use when sending unscheduled bytes.
@@ -89,7 +91,14 @@ application that the RPC has failed.
 
 A receiver only issues RESENDs if it is actually expecting incoming
 data: it will not issue a RESEND if all granted data for the message has
-been received.
+been received. In this situation the sender may be waiting for grants,
+so it can't tell whether the receiver has crashed. To handle this, a
+client that has received all of the granted data for a response (or has
+no buffer space for it) sends occasional BUSY packets to the server. A
+server waiting for grants aborts the RPC if no packets arrive from the
+client for a timeout period. Servers don't need to send BUSY packets: a
+client waiting for grants issues RESENDs, which the server answers with
+BUSY.
 
 The sender may not be in a position to respond to a RESEND request
 immediately (for example, it may wish to prioritize transmission of

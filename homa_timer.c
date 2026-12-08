@@ -54,6 +54,10 @@
  * send the desired packets. When a recipient receives a BUSY packet it resets
  * its timeout mechanism (it will eventually issue aditional RESENDs if the
  * desired packets do not arrive, but it will wait longer before doing so).
+ *
+ * A client that isn't granting a response (e.g. because it is giving
+ * priority to other messages) sends occasional BUSY packets so the server
+ * knows it is still alive; the server times out the RPC if they stop.
  */
 
 #include "homa_impl.h"
@@ -113,11 +117,11 @@ void homa_timer_check_rpc(struct homa_rpc *rpc)
 			/* We've received everything that we've granted, so we
 			 * shouldn't expect to hear anything until we grant more.
 			 */
-			goto not_waiting;
+			goto withholding;
 #endif /* See strip.py */
 		if (rpc->msgin.num_bpages == 0)
 			/* Waiting for buffer space. */
-			goto not_waiting;
+			goto withholding;
 	} else if (rpc->state == RPC_OUTGOING) {
 #ifndef __STRIP__ /* See strip.py */
 		if (tx_end < rpc->msgout.granted)
@@ -129,12 +133,15 @@ void homa_timer_check_rpc(struct homa_rpc *rpc)
 			 */
 			goto not_waiting;
 		if (!homa_is_client(rpc->id)) {
-#ifndef __STRIP__ /* See strip.py */
-			if (tx_end < rpc->msgout.length)
-				goto not_waiting;
-#endif /* See strip.py */
 			if (rpc->silent_ticks >= homa->timeout_ticks)
 				goto timeout;
+#ifndef __STRIP__ /* See strip.py */
+			if (tx_end < rpc->msgout.length)
+				/* Waiting for grants; the client must send
+				 * BUSY packets to show it is still alive.
+				 */
+				return;
+#endif /* See strip.py */
 			homa_timer_check_ack(rpc);
 			return;
 		}
@@ -153,6 +160,18 @@ void homa_timer_check_rpc(struct homa_rpc *rpc)
 	     homa->resend_interval) == 0)
 		homa_request_retrans(rpc);
 	return;
+
+withholding:
+	/* We're not expecting packets from the peer because we are withholding
+	 * grants. Send occasional BUSY packets so it doesn't time out (only
+	 * clients need to do this: servers get RESENDs).
+	 */
+	if (homa_is_client(rpc->id) && rpc->msgin.bytes_remaining > 0 &&
+	    homa->timer_ticks % homa->resend_interval == 0) {
+		struct homa_busy_hdr busy;
+
+		homa_xmit_control(BUSY, &busy, sizeof(busy), rpc);
+	}
 
 not_waiting:
 	rpc->silent_ticks = 0;

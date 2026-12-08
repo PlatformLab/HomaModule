@@ -155,8 +155,8 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 			     be64_to_cpu(common->sender_id));
 	switch (common->type) {
 	case DATA: {
-		struct homa_skb_info *homa_info = homa_get_skb_info(skb);
 		struct homa_data_hdr *h = (struct homa_data_hdr *)header;
+		int msg_bytes = homa_msg_bytes(skb);
 		int data_left, i, seg_length, pos, offset;
 
 		if (skb_shinfo(skb)->gso_segs == 0) {
@@ -165,9 +165,9 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 		} else {
 			seg_length = skb_shinfo(skb)->gso_size -
 				     sizeof(struct homa_seg_hdr);
-			if (seg_length > homa_info->data_bytes)
-				seg_length = homa_info->data_bytes;
-			data_left = homa_info->data_bytes - seg_length;
+			if (seg_length > msg_bytes)
+				seg_length = msg_bytes;
+			data_left = msg_bytes - seg_length;
 		}
 		offset = ntohl(h->seg.offset);
 #ifndef __STRIP__ /* See strip.py */
@@ -304,7 +304,6 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 	switch (common->type) {
 	case DATA: {
 		struct homa_data_hdr *h = (struct homa_data_hdr *)header;
-		struct homa_skb_info *homa_info = homa_get_skb_info(skb);
 		int data_left, used, i, seg_length, pos, offset;
 
 		if (skb_shinfo(skb)->gso_segs == 0) {
@@ -313,7 +312,7 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 		} else {
 			seg_length = skb_shinfo(skb)->gso_size -
 				     sizeof(struct homa_seg_hdr);
-			data_left = homa_info->data_bytes - seg_length;
+			data_left = homa_msg_bytes(skb) - seg_length;
 		}
 		offset = ntohl(h->seg.offset);
 
@@ -667,7 +666,7 @@ void homa_check_list(struct list_head *list, int max_length)
 void homa_rpc_log(struct homa_rpc *rpc)
 {
 	char *type = homa_is_client(rpc->id) ? "Client" : "Server";
-	char *peer = homa_print_ipv6_addr(&rpc->route->peer->addr);
+	char *peer = homa_print_ipv6_addr(&READ_ONCE(rpc->route)->peer->addr);
 
 	if (rpc->state == RPC_INCOMING)
 		pr_notice("%s RPC INCOMING, id %llu, peer %s:%d, %d/%d bytes received, incoming %d\n",
@@ -743,7 +742,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 		int active_ix;
 
 		tt_record4("Incoming RPC id %d, peer 0x%x, %d/%d bytes received",
-			   rpc->id, tt_addr(rpc->route->peer->addr),
+			   rpc->id, tt_addr(READ_ONCE(rpc->route)->peer->addr),
 			   received, rpc->msgin.length);
 #ifndef __STRIP__
 		tt_record3("RPC id %d has incoming %d, granted %d", rpc->id,
@@ -775,7 +774,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 		}
 	} else if (rpc->state == RPC_OUTGOING) {
 		tt_record4("Outgoing RPC id %d, peer 0x%x, %d/%d bytes sent",
-			   rpc->id, tt_addr(rpc->route->peer->addr),
+			   rpc->id, tt_addr(READ_ONCE(rpc->route)->peer->addr),
 			   rpc->msgout.next_xmit_offset,
 			   rpc->msgout.length);
 #ifndef __STRIP__

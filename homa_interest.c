@@ -14,11 +14,11 @@
 /* DESIGN NOTES:
  * The key idea behind the design of the interest mechanism is to reduce usage
  * of socket locks while handing off ready RPCs to application threads. Private
- * handoffs do not require the socket lock to be acquired at all. Shared
- * handoffs must acquire the socket lock to select one thread from a pool of
- * waiting threads. But in the normal case the thread receiving the ready RPC
- * does not need to acquire the socket lock again after the RPC has been
- * handed off to it. The HOMA_INTEREST_HANDOFF_ACTIVE mechanism eliminates
+ * handoffs do not require a socket lock to be acquired at all. Shared
+ * handoffs must acquire the socket's recv_lock to select one thread from a
+ * pool of waiting threads. But in the normal case the thread receiving the
+ * ready RPC does not need to acquire the recv_lock again after the RPC has
+ * been handed off to it. The HOMA_INTEREST_HANDOFF_ACTIVE mechanism eliminates
  * races that would otherwise be present in the absence of locking.
  */
 
@@ -26,12 +26,12 @@
  * homa_interest_init_shared() - Initialize an interest and queue it up on
  * a socket.
  * @interest:  Interest to initialize
- * @hsk:       Socket on which the interests should be queued. Must be locked
- *             by caller.
+ * @hsk:       Socket on which the interests should be queued. Caller must
+ *             hold its recv_lock.
  */
 void homa_interest_init_shared(struct homa_interest *interest,
 			       struct homa_sock *hsk)
-	__must_hold(hsk->lock)
+	__must_hold(hsk->recv_lock)
 {
 	interest->rpc = NULL;
 	atomic_set(&interest->state, 0);
@@ -141,16 +141,16 @@ check_err:
 		 * unlink the interest from the socket (if it was linked).
 		 * Second, check to see if in the meantime the interest
 		 * received a handoff. If so, ignore the interrupt. Must hold
-		 * the socket lock while checking, in order to eliminate races
-		 * with homa_rpc_handoff. Technically these are only needed
+		 * the socket's recv_lock while checking, in order to eliminate
+		 * races with homa_rpc_handoff. Technically these are only needed
 		 * for shared interests, but it's harmless to do them for
 		 * private interests as well.
 		 */
-		homa_sock_lock(hsk);
+		homa_sock_recv_lock(hsk);
 		list_del_init(&interest->links);
 		ready = atomic_read_acquire(&interest->state) &
 			HOMA_INTEREST_READY;
-		homa_sock_unlock(hsk);
+		homa_sock_recv_unlock(hsk);
 		if (ready == 0)
 			result = -EINTR;
 	}
@@ -194,12 +194,12 @@ void homa_interest_notify_private(struct homa_rpc *rpc)
  * homa_interest_notify_shared() - Hand an RPC off to one of the interests
  * available for a socket.
  * @hsk:      Socket for the handoff; must have at least one interest.
- *            Must be locked by caller.
+ *            Caller must hold its recv_lock.
  * @rpc:      RPC to handoff; can be NULL to indicate that the socket
  *            has been shutdown. Caller must have taken a reference.
  */
 void homa_interest_notify_shared(struct homa_sock *hsk, struct homa_rpc *rpc)
-	__must_hold(hsk->lock)
+	__must_hold(hsk->recv_lock)
 {
 	struct homa_interest *interest;
 
@@ -233,14 +233,14 @@ void homa_interest_notify_shared(struct homa_sock *hsk, struct homa_rpc *rpc)
 /**
  * homa_choose_interest() - Given all the interests registered for a socket,
  * choose the best one to handle an incoming message.
- * @hsk:         Socket for which message is intended. Must be locked by caller,
- *               and must have at least one queued interest.
+ * @hsk:         Socket for which message is intended. Caller must hold its
+ *               recv_lock, and it must have at least one queued interest.
  * Return:       The interest to use. This function tries to pick an
  *               interest whose thread is running on a core that isn't
  *               currently busy doing Homa transport work.
  */
 struct homa_interest *homa_choose_interest(struct homa_sock *hsk)
-	__must_hold(hsk->lock)
+	__must_hold(hsk->recv_lock)
 {
 	u64 busy_time = homa_clock() - hsk->homa->busy_cycles;
 	struct homa_interest *interest, *first;

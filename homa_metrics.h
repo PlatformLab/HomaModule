@@ -545,8 +545,9 @@ struct homa_metrics {
 	u64 control_xmit_errors;
 
 	/**
-	 * @data_xmit_errors: total number of times ip_queue_xmit
-	 * failed when transmitting a data packet.
+	 * @data_xmit_errors: total number of data packets that could not
+	 * be transmitted because of an error (e.g. skb allocation, routing,
+	 * or ip*_xmit failure).
 	 */
 	u64 data_xmit_errors;
 
@@ -649,6 +650,18 @@ struct homa_metrics {
 	 * to acquire a socket lock.
 	 */
 	u64 socket_lock_misses;
+
+	/**
+	 * @recv_lock_miss_cycles: total time spent waiting for socket
+	 * recv_lock misses.
+	 */
+	u64 recv_lock_miss_cycles;
+
+	/**
+	 * @recv_lock_misses: total number of times that Homa had to wait
+	 * to acquire a socket's recv_lock.
+	 */
+	u64 recv_lock_misses;
 
 	/**
 	 * @route_ack_lock_miss_cycles: total time spent waiting for route ack

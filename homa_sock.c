@@ -184,8 +184,9 @@ int homa_sock_init(struct homa_sock *hsk)
 	struct homa_sock *other;
 	struct homa_net *hnet;
 	struct homa *homa;
-	int starting_port;
+	int abort_count;
 	int result = 0;
+	u16 port;
 	int i;
 
 	hnet = (struct homa_net *)net_generic(sock_net(&hsk->sock),
@@ -212,11 +213,12 @@ int homa_sock_init(struct homa_sock *hsk)
 	hsk->shutdown = false;
 	hsk->ip_header_length = (hsk->inet.sk.sk_family == AF_INET) ?
 				sizeof(struct iphdr) : sizeof(struct ipv6hdr);
-	hsk->error_msg = "no error";
-	spin_lock_init(&hsk->lock);
+	homa_sock_set_msg(hsk, "no error");
+	spin_lock_init(&hsk->main_lock);
 	atomic_set(&hsk->protect_count, 0);
 	INIT_LIST_HEAD(&hsk->active_rpcs);
 	INIT_LIST_HEAD(&hsk->dead_rpcs);
+	spin_lock_init(&hsk->recv_lock);
 	INIT_LIST_HEAD(&hsk->ready_rpcs);
 	INIT_LIST_HEAD(&hsk->interests);
 	for (i = 0; i < HOMA_CLIENT_RPC_BUCKETS; i++) {
@@ -251,16 +253,22 @@ int homa_sock_init(struct homa_sock *hsk)
 	 * no other socket chooses the same port.
 	 */
 	spin_lock_bh(&socktab->write_lock);
-	starting_port = hnet->prev_default_port;
+#ifdef __UNIT_TEST__
+	abort_count = 2;
+#else
+	abort_count = HOMA_NUM_DEFAULT_PORTS;
+#endif
+	port = hnet->prev_default_port;
 	while (1) {
-		hnet->prev_default_port++;
-		if (hnet->prev_default_port < HOMA_MIN_DEFAULT_PORT)
-			hnet->prev_default_port = HOMA_MIN_DEFAULT_PORT;
-		other = homa_sock_find(hnet, hnet->prev_default_port);
+		port++;
+		if (port < HOMA_MIN_DEFAULT_PORT)
+			port = HOMA_MIN_DEFAULT_PORT;
+		other = homa_sock_find(hnet, port);
 		if (!other)
 			break;
 		sock_put(&other->sock);
-		if (hnet->prev_default_port == starting_port) {
+		abort_count--;
+		if (abort_count <= 0) {
 			spin_unlock_bh(&socktab->write_lock);
 			result = -EADDRNOTAVAIL;
 			goto error;
@@ -269,7 +277,8 @@ int homa_sock_init(struct homa_sock *hsk)
 		cond_resched();
 		spin_lock_bh(&socktab->write_lock);
 	}
-	result = homa_sock_link(hsk, hnet->prev_default_port);
+	result = homa_sock_link(hsk, port);
+	hnet->prev_default_port = port;
 	spin_unlock_bh(&socktab->write_lock);
 	if (result == 0) {
 		hsk->saved_destruct = hsk->sock.sk_destruct;
@@ -399,10 +408,10 @@ void homa_sock_shutdown(struct homa_sock *hsk)
 	rcu_read_unlock();
 	homa_unprotect_rpcs(hsk);
 
-	homa_sock_lock(hsk);
+	homa_sock_recv_lock(hsk);
 	while (!list_empty(&hsk->interests))
 		homa_interest_notify_shared(hsk, NULL);
-	homa_sock_unlock(hsk);
+	homa_sock_recv_unlock(hsk);
 
 	/* Wake up all threads waiting on the socket's wait queue (e.g. in
 	 * poll or homa_sock_wait_wmem) so they will notice the shutdown.
@@ -506,13 +515,13 @@ int homa_sock_bind(struct homa_net *hnet, struct homa_sock *hsk,
 	if (port == 0)
 		return result;
 	if (port >= HOMA_MIN_DEFAULT_PORT) {
-		hsk->error_msg = "port number invalid: in the automatically assigned range";
+		homa_sock_set_msg(hsk, "port number invalid: in the automatically assigned range");
 		return -EINVAL;
 	}
 	homa_sock_lock(hsk);
 	spin_lock_bh(&socktab->write_lock);
 	if (hsk->shutdown) {
-		hsk->error_msg = "socket has been shut down";
+		homa_sock_set_msg(hsk, "socket has been shut down");
 		result = -ESHUTDOWN;
 		goto done;
 	}
@@ -521,7 +530,7 @@ int homa_sock_bind(struct homa_net *hnet, struct homa_sock *hsk,
 	if (owner) {
 		sock_put(&owner->sock);
 		if (owner != hsk) {
-			hsk->error_msg = "requested port number is already in use";
+			homa_sock_set_msg(hsk, "requested port number is already in use");
 			result = -EADDRINUSE;
 		}
 		goto done;
@@ -568,21 +577,38 @@ struct homa_sock *homa_sock_find(struct homa_net *hnet, u16 port)
 #ifndef __STRIP__ /* See strip.py */
 /**
  * homa_sock_lock_slow() - This function implements the slow path for
- * acquiring a socketC lock. It is invoked when a socket lock isn't immediately
- * available. It waits for the lock, but also records statistics about
- * the waiting time.
+ * acquiring a socket's main_lock. It is invoked when the lock isn't
+ * immediately available. It waits for the lock, but also records statistics
+ * about the waiting time.
  * @hsk:    socket to  lock.
  */
 void homa_sock_lock_slow(struct homa_sock *hsk)
-	__acquires(hsk->lock)
+	__acquires(hsk->main_lock)
 {
 	u64 start = homa_clock();
 
-	tt_record("beginning wait for socket lock");
-	spin_lock_bh(&hsk->lock);
-	tt_record("ending wait for socket lock");
+	tt_record("beginning wait for socket main_lock");
+	spin_lock_bh(&hsk->main_lock);
+	tt_record("ending wait for socket main_lock");
 	INC_METRIC(socket_lock_misses, 1);
 	INC_METRIC(socket_lock_miss_cycles, homa_clock() - start);
+}
+
+/**
+ * homa_sock_recv_lock_slow() - Slow path for homa_sock_recv_lock: waits
+ * for the lock and records statistics about the waiting time.
+ * @hsk:    Socket whose recv_lock should be acquired.
+ */
+void homa_sock_recv_lock_slow(struct homa_sock *hsk)
+	__acquires(hsk->recv_lock)
+{
+	u64 start = homa_clock();
+
+	tt_record("beginning wait for socket recv_lock");
+	spin_lock_bh(&hsk->recv_lock);
+	tt_record("ending wait for socket recv_lock");
+	INC_METRIC(recv_lock_misses, 1);
+	INC_METRIC(recv_lock_miss_cycles, homa_clock() - start);
 }
 
 /**

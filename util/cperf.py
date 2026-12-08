@@ -52,9 +52,6 @@ active_nodes = {}
 # the homa_prio process will end.
 homa_prios = {}
 
-# The range of nodes currently running cp_node servers.
-server_nodes = range(0,0)
-
 # If a server's id appears as a key in this dictionary it means that we
 # have started a log file on that server. Values have no meaning. Used to
 # delete old log files the first time a server is started on the node
@@ -75,6 +72,9 @@ delete_rtts = False
 # The CloudLab node type for this node (e.g. xl170)
 node_type = None
 
+# True means fill_defaults has already warned about an unknown node type.
+node_type_warned = False
+
 # Speed of host uplinks.
 link_mbps = None
 
@@ -83,34 +83,38 @@ link_mbps = None
 baseline_rtts = {"xl170": 15, "c6620": 25, "c6525-25g": 25, "c6525-100g": 25,
         "default": 25}
 
-# Defaults for command-line options; assumes that servers and clients
-# share nodes. Individual benchmarks may override some of these values.
-# 'None' values will eventually be replaced with values from defaults_25g
-# or defaults_100g.
+class DynamicDefault:
+    """
+    Used (the class itself, not an instance) as the default value for
+    command-line options whose defaults depend on other parameters, such
+    as node type and workload; fill_defaults replaces it with an actual
+    value just before an experiment runs. Using a class means the marker
+    survives copy.deepcopy.
+    """
+    pass
+
+# Defaults for command-line options whose defaults are known when the
+# command line is parsed; other defaults are chosen dynamically by
+# fill_defaults.
 default_defaults = {
     'gbps':                0.0,
     # Note: very large numbers for client_max hurt Homa throughput with
     # unlimited load (throttle queue inserts take a long time).
     'client_max':          200,
-    'client_ports':        None,
     'log_dir':             'logs/' + time.strftime('%Y%m%d%H%M%S'),
     'mtu':                 0,
     'no_trunc':            '',
     'protocol':            'homa',
-    'port_receivers':      None,
-    'port_threads':        None,
     'seconds':             20,
-    'server_ports':        None,
-    'tcp_client_ports':    None,
-    'tcp_port_receivers':  None,
-    'tcp_server_ports':    None,
-    'tcp_port_threads':    None,
     'unsched':             0,
     'unsched_boost':       0.0,
     'workload':            'w4'
 }
 
-# These defaults are used for 25 Gbps networks.
+# The tables below provide values for DynamicDefault options; see
+# fill_defaults for how they are chosen.
+
+# Defaults for 25 Gbps networks.
 defaults_25g = {
     'client_ports':        3,
     'port_receivers':      3,
@@ -122,7 +126,13 @@ defaults_25g = {
     'tcp_server_ports':    8,
 }
 
-# These defaults are used for 100 Gbps networks.
+# Keys are workload names such as 'w2'; each value is a dictionary of
+# defaults for that workload on 25 Gbps networks (these override
+# defaults_25g).
+workloads_25g = {
+}
+
+# Defaults for 100 Gbps networks.
 defaults_100g = {
     'client_ports':        5,
     'port_receivers':      3,
@@ -134,13 +144,22 @@ defaults_100g = {
     'tcp_server_ports':    20,
 }
 
-# Maps from CloudLab node type ('xl170', 'c6620', etc.) to defaults
-# appropriate for that cluster type.
-type_defaults = {
-    'xl170':       defaults_25g,
-    'c6620':       defaults_100g,
-    'c6525-25g':   defaults_25g,
-    'c6525-100g':  defaults_100g
+# Workload-specific defaults for 100 Gbps networks (same structure as
+# workloads_25g).
+workloads_100g = {
+    'w2': {
+        'client_ports':        12,
+        'port_receivers':      2,
+        'port_threads':        2,
+        'server_ports':        8,
+        'tcp_server_ports':    30,
+    },
+    'w3': {
+        'client_ports':        12,
+        'port_receivers':      2,
+        'port_threads':        2,
+        'server_ports':        8,
+    }
 }
 
 # Keys are experiment names, and each value is the digested data for that
@@ -228,6 +247,62 @@ def vlog(message: str) -> None:
     log_file.write(message)
     log_file.write("\n")
 
+def fill_defaults(options: argparse.Namespace) -> argparse.Namespace:
+    """
+    Returns a copy of options in which each DynamicDefault value has been
+    replaced with a value from the default tables that apply to this
+    experiment.
+
+    options:  Options for an experiment (e.g. from get_parser)
+    """
+    global node_type_warned
+
+    # Tables of defaults that apply to this experiment, highest priority
+    # first.
+    tables = []
+    if Path("/var/emulab/boot/nodetype").is_file():
+        type = get_node_type()
+    else:
+        type = "unknown"
+    if type in ['xl170', 'c6525-25g']:
+        tables.append(workloads_25g.get(options.workload, {}))
+        tables.append(defaults_25g)
+    elif type in ['c6620', 'c6525-100g']:
+        tables.append(workloads_100g.get(options.workload, {}))
+        tables.append(defaults_100g)
+    else:
+        if not node_type_warned:
+            log("Couldn't find option defaults for node type '%s'; "
+                    "using 100 Gbps defaults" % (type))
+            node_type_warned = True
+        tables.append(workloads_100g.get(options.workload, {}))
+        tables.append(defaults_100g)
+
+    o = copy.copy(options)
+    for name, value in vars(options).items():
+        if value is not DynamicDefault:
+            continue
+        for table in tables:
+            if name in table:
+                setattr(o, name, table[name])
+                break
+        else:
+            raise Exception("No default available for option '%s' "
+                    "(node type %s, workload %s)" % (name, type,
+                    options.workload))
+    return o
+
+def log_options(name: str, options: argparse.Namespace) -> None:
+    """
+    Write the values of all options for an experiment to the cperf log.
+
+    name:     Name of the experiment
+    options:  Options for the experiment (after fill_defaults)
+    """
+    opts = vars(options)
+    vlog("Options for experiment %s: %s" % (name, ", ".join(
+            "--%s: %s" % (key, opts[key]) for key in sorted(opts.keys()))))
+
 def get_parser(description: str, usage: str,
         defaults: dict[str, str] = {}) -> argparse.ArgumentParser:
     """
@@ -239,31 +314,20 @@ def get_parser(description: str, usage: str,
     usage:          A command synopsis (passed as usage to ArgumentParser)
     defaults:       A dictionary whose keys are option names and whose values
                     are defaults; used to modify the defaults for some of the
-                    options (there is a default default for each option).
+                    options (these take precedence over default_defaults).
     """
 
-    # Configure defaults for this particular node type (e.g. network speed)
-    p = Path("/var/emulab/boot/nodetype")
-    if p.is_file():
-        type = p.read_text().strip()
-        if type in type_defaults:
-            node_defaults = type_defaults[type]
-        else:
-            print("Couldn't find option defaults for node type '%s'; "
-                    "using 100 Gbps defaults" % (type), file=sys.stderr)
-            node_defaults = defaults_100g
-    else:
-        print("Couldn't read node type from /var/emulab/boot/nodetype; "
-                "using 100 Gbps defaults")
-        node_defaults = defaults_100g
-    for key, value in node_defaults.items():
-        # Only set default if the application hasn't already specified a value
-        if default_defaults[key] == None:
-            default_defaults[key] = value
+    defaults = defaultdict(lambda: DynamicDefault,
+            default_defaults | defaults)
 
-    for key in default_defaults:
-        if not key in defaults:
-            defaults[key] = default_defaults[key]
+    def default_help(name: str, fmt: str = '%d') -> str:
+        """
+        Returns help text describing the default value for an option.
+        """
+        if defaults[name] is DynamicDefault:
+            return '(default: depends on other options)'
+        return '(default: ' + fmt % (defaults[name]) + ')'
+
     parser = argparse.ArgumentParser(description=description + ' The options '
             'below may include some that are not used by this particular '
             'benchmark', usage=usage, add_help=False,
@@ -272,16 +336,16 @@ def get_parser(description: str, usage: str,
             metavar='B', default=defaults['gbps'],
             help='Generate a total of B Gbits/sec of bandwidth on the most '
             'heavily loaded machines; 0 means run as fast as possible '
-            '(default: %.2f)' % (defaults['gbps']))
+            + default_help('gbps', '%.2f'))
     parser.add_argument('--client-max', type=int, dest='client_max',
             metavar='count', default=defaults['client_max'],
             help='Maximum number of Homa requests each client machine can have '
             'outstanding at a time (divided evenly among the Homa ports) '
-            '(default: %d)' % (defaults['client_max']))
+            + default_help('client_max'))
     parser.add_argument('--client-ports', type=int, dest='client_ports',
             metavar='count', default=defaults['client_ports'],
             help='Number of ports on which each client should issue requests '
-            '(default: %d)' % (defaults['client_ports']))
+            + default_help('client_ports'))
     parser.add_argument('--cperf-log', dest='cperf_log',
             metavar='F', default='cperf.log',
             help='Name to use for the cperf log file (default: cperf.log)')
@@ -299,8 +363,8 @@ def get_parser(description: str, usage: str,
             help='Directory to use for logs and metrics')
     parser.add_argument('--mtu', type=int, dest='mtu',
             required=False, metavar='M', default=defaults['mtu'],
-            help='Maximum allowable packet size (0 means use existing, '
-            'default: %d)' % (defaults['mtu']))
+            help='Maximum allowable packet size (0 means use existing) '
+            + default_help('mtu'))
     parser.add_argument('-n', '--nodes', type=int, dest='num_nodes',
             required=True, metavar='N',
             help='Total number of nodes to use in the cluster')
@@ -312,23 +376,23 @@ def get_parser(description: str, usage: str,
     parser.add_argument('--port-receivers', type=int, dest='port_receivers',
             metavar='count', default=defaults['port_receivers'],
             help='Number of threads listening for responses on each Homa '
-            'client port (default: %d)'% (defaults['port_receivers']))
+            'client port ' + default_help('port_receivers'))
     parser.add_argument('--port-threads', type=int, dest='port_threads',
             metavar='count', default=defaults['port_threads'],
             help='Number of threads listening on each Homa server port '
-            '(default: %d)'% (defaults['port_threads']))
+            + default_help('port_threads'))
     parser.add_argument('-p', '--protocol', dest='protocol',
             choices=['homa', 'tcp', 'dctcp'], default=defaults['protocol'],
-            help='Transport protocol to use (default: %s)'
-            % (defaults['protocol']))
+            help='Transport protocol to use '
+            + default_help('protocol', '%s'))
     parser.add_argument('-s', '--seconds', type=int, dest='seconds',
             metavar='S', default=defaults['seconds'],
-            help='Run each experiment for S seconds (default: %.1f)'
-            % (defaults['seconds']))
+            help='Run each experiment for S seconds '
+            + default_help('seconds', '%.1f'))
     parser.add_argument('--server-ports', type=int, dest='server_ports',
             metavar='count', default=defaults['server_ports'],
             help='Number of ports on which each server should listen '
-            '(default: %d)'% (defaults['server_ports']))
+            + default_help('server_ports'))
     parser.add_argument('--set-ids', dest='set_ids', type=boolean,
             default=True, metavar="T/F", help="Boolean value: if true, the "
             "next_id sysctl parameter will be set on each node in order to "
@@ -350,20 +414,20 @@ def get_parser(description: str, usage: str,
     parser.add_argument('--tcp-client-ports', type=int, dest='tcp_client_ports',
             metavar='count', default=defaults['tcp_client_ports'],
             help='Number of ports on which each TCP client should issue requests '
-            '(default: %d)'% (defaults['tcp_client_ports']))
+            + default_help('tcp_client_ports'))
     parser.add_argument('--tcp-port-receivers', type=int,
             dest='tcp_port_receivers', metavar='count',
             default=defaults['tcp_port_receivers'],
             help='Number of threads listening for responses on each TCP client '
-            'port (default: %d)'% (defaults['tcp_port_receivers']))
+            'port ' + default_help('tcp_port_receivers'))
     parser.add_argument('--tcp-port-threads', type=int, dest='tcp_port_threads',
             metavar='count', default=defaults['tcp_port_threads'],
             help='Number of threads listening on each TCP server port '
-            '(default: %d)'% (defaults['tcp_port_threads']))
+            + default_help('tcp_port_threads'))
     parser.add_argument('--tcp-server-ports', type=int, dest='tcp_server_ports',
             metavar='count', default=defaults['tcp_server_ports'],
             help='Number of ports on which TCP servers should listen '
-            '(default: %d)'% (defaults['tcp_server_ports']))
+            + default_help('tcp_server_ports'))
     parser.add_argument('--tt-freeze', dest='tt_freeze', type=boolean,
             default=True, metavar="T/F", help="Boolean value: if true, "
             "timetraces will be frozen on all nodes at the end of the "
@@ -371,20 +435,20 @@ def get_parser(description: str, usage: str,
     parser.add_argument('--unsched', type=int, dest='unsched',
             metavar='count', default=defaults['unsched'],
             help='If nonzero, homa_prio will always use this number of '
-            'unscheduled priorities, rather than computing from workload'
-            '(default: %d)'% (defaults['unsched']))
+            'unscheduled priorities, rather than computing from workload '
+            + default_help('unsched'))
     parser.add_argument('--unsched-boost', type=float, dest='unsched_boost',
             metavar='float', default=defaults['unsched_boost'],
             help='Increase the number of unscheduled priorities that homa_prio '
-            'assigns by this (possibly fractional) amount (default: %.2f)'
-            % (defaults['unsched_boost']))
+            'assigns by this (possibly fractional) amount '
+            + default_help('unsched_boost', '%.2f'))
     parser.add_argument('-v', '--verbose', dest='verbose', action='store_true',
             help='Enable verbose output in node logs')
     parser.add_argument('-w', '--workload', dest='workload',
             metavar='W', default=defaults['workload'],
             help='Workload to use for benchmark: w1-w5 or number, empty '
-            'means try each of w1-w5 (default: %s)'
-            % (defaults['workload']))
+            'means try each of w1-w5 '
+            + default_help('workload', '%s'))
     return parser
 
 def choose_nodes(options: argparse.Namespace) -> None:
@@ -432,18 +496,9 @@ def init(opts: argparse.Namespace) -> None:
     log_file = open("%s/reports/%s" % (log_dir, options.cperf_log), "a")
     verbose = options.verbose
     vlog("cperf starting at %s" % (date_time))
-    s = ""
 
     choose_nodes(options)
 
-    # Log configuration information, including options here as well
-    # as Homa's configuration parameters.
-    opts = vars(options)
-    for name in sorted(opts.keys()):
-        if len(s) != 0:
-            s += ", "
-        s += ("--%s: %s" % (name, str(opts[name])))
-    vlog("Options: %s" % (s))
     vlog("Homa configuration (node%d):" % (options.nodes[0]))
     result = subprocess.run(['ssh', 'node%d' % (options.nodes[0]),
             'sysctl', '-a'], capture_output=True, encoding="iso8859-1")
@@ -573,7 +628,7 @@ def stop_nodes() -> None:
     """
     Exit all of the nodes that are currently active.
     """
-    global active_nodes, server_nodes, homa_prios
+    global active_nodes, homa_prios
     for id, popen in homa_prios.items():
         do_subprocess(["ssh", "-o", "StrictHostKeyChecking=no",
                 "node%d" % id, "sudo", "pkill", "homa_prio"])
@@ -594,7 +649,6 @@ def stop_nodes() -> None:
         do_subprocess(["rsync", "-rtvq", "node%d:node.log" % (id),
                 "%s/node%d.log" % (log_dir, id)])
     active_nodes.clear()
-    server_nodes = range(0,0)
 
 def do_cmd(command: str, ids: list[int], ids2: list[int] = []) -> None:
     """
@@ -708,178 +762,6 @@ def do_subprocess(words: list[str]) -> str:
         log("Error output from %s: %s" % (words, result.stderr.rstrip()))
     return result.stdout.rstrip()
 
-def start_servers(exp: str, ids: list[int], options: argparse.Namespace) -> None:
-    """
-    Starts cp_node servers running on a group of nodes
-
-    exp:     Name of experiment these servers will be part of
-    ids:     A list of node ids on which to start cp_node servers
-    options: A namespace that must contain at least the following
-             keys, which will be used to configure the servers:
-                 server_ports
-                 port_threads
-                 protocol
-    """
-    global server_nodes
-    log("Starting servers for %s experiment on nodes %s" % (exp, ids))
-    if len(server_nodes) > 0:
-        do_cmd("stop servers", server_nodes)
-        server_nodes = []
-    start_nodes(ids, options)
-    if options.protocol == "homa":
-        do_cmd("server --ports %d --port-threads %d --protocol %s --exp %s %s"
-               % (options.server_ports, options.port_threads,
-                options.protocol, exp, options.ipv6), ids)
-    else:
-        do_cmd("server --ports %d --port-threads %d --protocol %s --exp %s %s"
-               % (options.tcp_server_ports, options.tcp_port_threads,
-                options.protocol, exp, options.ipv6), ids)
-    server_nodes = ids
-    if options.debug:
-        input("Pausing for debug setup, type <Enter> to continue: ")
-
-def run_experiment(name: str, clients: list[int], options: argparse.Namespace) -> None:
-    """
-    Starts cp_node clients running on a group of nodes, lets the clients run
-    for an amount of time given by options.seconds, and gathers statistics.
-
-    name:     Identifier for this experiment, which is used in the names
-              of files created in the log directory.
-    clients:  List of node numbers on which to run clients
-    options:  A namespace that must contain at least the following attributes,
-              which control the experiment:
-                  client_max
-                  client_ports
-                  gbps
-                  port_receivers
-                  protocol
-                  seconds
-                  server_ports
-                  servers
-                  tcp_client_ports
-                  tcp_server_ports
-                  workload
-    """
-
-    global active_nodes
-    log("Stripped is %s" % (options.stripped))
-    exp_nodes = list(set(options.servers + list(clients)))
-    start_nodes(clients, options)
-    nodes = []
-    log("Starting clients for %s experiment on nodes %s" % (name, clients))
-    for id in clients:
-        if options.protocol == "homa":
-            command = "client --ports %d --port-receivers %d --server-ports %d " \
-                    "--workload %s --servers %s --gbps %.3f --client-max %d " \
-                    "--protocol %s --id %d --exp %s %s" % (
-                    options.client_ports,
-                    options.port_receivers,
-                    options.server_ports,
-                    options.workload,
-                    ",".join([str(x) for x in options.servers]),
-                    options.gbps,
-                    options.client_max,
-                    options.protocol,
-                    id,
-                    name,
-                    options.ipv6)
-        else:
-            if "no_trunc" in options:
-                trunc = '--no-trunc'
-            else:
-                trunc = ''
-            client_max = options.tcp_client_max
-            if not client_max:
-                client_max = options.client_max
-            command = "client --ports %d --port-receivers %d --server-ports %d " \
-                    "--workload %s --servers %s --gbps %.3f %s --client-max %d " \
-                    "--protocol %s --id %d --exp %s %s" % (
-                    options.tcp_client_ports,
-                    options.tcp_port_receivers,
-                    options.tcp_server_ports,
-                    options.workload,
-                    ",".join([str(x) for x in options.servers]),
-                    options.gbps,
-                    trunc,
-                    client_max,
-                    options.protocol,
-                    id,
-                    name,
-                    options.ipv6)
-        active_nodes[id].stdin.write(command + "\n")
-        try:
-            active_nodes[id].stdin.flush()
-        except BrokenPipeError:
-            log("Broken pipe to node%d" % (id))
-        nodes.append(id)
-        vlog("Command for node%d: %s" % (id, command))
-    wait_output("% ", nodes, command, 40.0)
-    if options.protocol == "homa":
-        # Wait a bit so that homa_prio can set priorities appropriately
-        time.sleep(2)
-        if options.stripped:
-            vlog("Skipping initial read of metrics (Homa is stripped)")
-        else:
-            vlog("Recording initial metrics")
-            for id in exp_nodes:
-                do_subprocess(["ssh", "node%d" % (id), "sudo bin/metrics.py"])
-    if options.protocol == "tcp" or options.protocol == "dctcp":
-        log("Waiting for TCP to warm up...")
-        time.sleep(10)
-    if not "no_rtt_files" in options:
-        do_cmd("dump_times /dev/null %s" % (name), clients)
-    if options.protocol == "homa" and options.tt_freeze and not options.stripped:
-        log("Unfreezing timetraces on %s" % (nodes))
-        set_sysctl_parameter(".net.homa.action", "10", nodes)
-    do_cmd("log Starting measurements for %s experiment" % (name),
-            server_nodes, clients)
-    log("Starting measurements")
-    debug_delay = 0
-    if debug_delay > 0:
-        time.sleep(debug_delay)
-    if False and "dctcp" in name:
-        log("Setting debug info")
-        do_cmd("debug 2000 3000", clients)
-        log("Finished setting debug info")
-    time.sleep(options.seconds - debug_delay)
-    if options.protocol == "homa" and options.tt_freeze and not options.stripped:
-        log("Freezing timetraces via node%d" % nodes[0])
-        set_sysctl_parameter(".net.homa.action", "7", nodes[0:1])
-    do_cmd("log Ending measurements for %s experiment" % (name),
-            server_nodes, clients)
-    log("Retrieving data for %s experiment" % (name))
-    if not "no_rtt_files" in options:
-        do_cmd("dump_times rtts %s" % (name), clients)
-    if (options.protocol == "homa"):
-        if options.stripped:
-                vlog("Skipping final read of metrics (Homa is stripped)")
-        else:
-            vlog("Recording final metrics from nodes %s" % (exp_nodes))
-            for id in exp_nodes:
-                f = open("%s/%s-%d.metrics" % (options.log_dir, name, id), 'w')
-                subprocess.run(["ssh", "node%d" % (id), "sudo bin/metrics.py"],
-                        stdout=f)
-                f.close()
-            shutil.copyfile("%s/%s-%d.metrics" %
-                    (options.log_dir, name, options.servers[0]),
-                    "%s/reports/%s-%d.metrics" %
-                    (options.log_dir, name, options.servers[0]))
-            shutil.copyfile("%s/%s-%d.metrics" %
-                    (options.log_dir, name, clients[0]),
-                    "%s/reports/%s-%d.metrics" %
-                    (options.log_dir, name, clients[0]))
-    do_cmd("stop senders", clients)
-    if False and "dctcp" in name:
-        do_cmd("tt print cp.tt", clients)
-    # do_ssh(["sudo", "sysctl", ".net.homa.log_topic=3"], clients)
-    # do_ssh(["sudo", "sysctl", ".net.homa.log_topic=2"], clients)
-    # do_ssh(["sudo", "sysctl", ".net.homa.log_topic=1"], clients)
-    do_cmd("stop clients", clients)
-    if not "no_rtt_files" in options:
-        for id in clients:
-            do_subprocess(["rsync", "-rtvq", "node%d:rtts" % (id),
-                    "%s/%s-%d.rtts" % (options.log_dir, name, id)])
-
 def run_experiments(*args: argparse.Namespace) -> None:
     """
     Run multiple experiments simultaneously and collect statistics.
@@ -916,6 +798,9 @@ def run_experiments(*args: argparse.Namespace) -> None:
 
     global active_nodes, options
 
+    args = [fill_defaults(exp) for exp in args]
+    for exp in args:
+        log_options(exp.name, exp)
     homa_nodes = []
     homa_clients = []
     homa_servers= []

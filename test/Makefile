@@ -55,6 +55,7 @@ TEST_SRCS :=  unit_homa_incoming.c \
 	      unit_homa_timer.c \
 	      unit_homa_tx_pool.c \
 	      unit_homa_utils.c \
+	      unit_homa_wire.c \
 	      unit_timetrace.c
 ifeq ($(__STRIP__),)
 TEST_SRCS +=  unit_homa_grant.c \
