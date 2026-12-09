@@ -1243,6 +1243,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 	union sockaddr_in_union *addr;
 	struct homa_rpc *rpc = NULL;
 	int result = 0;
+	u64 id = 0;
 
 	IF_NO_STRIP(u64 start = homa_clock());
 	IF_NO_STRIP(u64 finish);
@@ -1267,6 +1268,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		goto error;
 	}
 	memcpy(&args, msg->msg_control, sizeof(args));
+	id = args.id;
 	if (args.flags & ~HOMA_SENDMSG_VALID_FLAGS ||
 	    args.reserved != 0) {
 		homa_sock_set_msg(hsk, "reserved fields in homa_sendmsg_args must be zero");
@@ -1305,7 +1307,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		goto error;
 	}
 
-	if (!args.id) {
+	if (!id) {
 		/* This is a request message. */
 		rpc = homa_rpc_alloc_client(hsk, addr);
 		if (IS_ERR(rpc)) {
@@ -1329,12 +1331,12 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		result = homa_tx_copy_from_user(rpc, &msg->msg_iter, true);
 		if (result)
 			goto error;
-		args.id = rpc->id;
+		id = rpc->id;
 		homa_rpc_unlock(rpc); /* Locked by homa_rpc_alloc_client. */
 
 		if (args.id_out &&
 		    unlikely(copy_to_user(u64_to_user_ptr(args.id_out),
-					  &args.id, sizeof(args.id)))) {
+					  &id, sizeof(id)))) {
 			homa_rpc_lock(rpc);
 			homa_sock_set_msg(hsk, "couldn't store RPC id at id_out for sendmsg");
 			result = -EFAULT;
@@ -1353,7 +1355,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 
 		INC_METRIC(reply_calls, 1);
 		tt_record4("homa_sendmsg response, id %llu, port %d, pid %d, length %d",
-			   args.id, hsk->port, current->pid, length);
+			   id, hsk->port, current->pid, length);
 		if (args.completion_cookie != 0) {
 			homa_sock_set_msg(hsk, "completion_cookie must be zero when sending responses");
 			result = -EINVAL;
@@ -1361,7 +1363,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		}
 		canonical_dest = canonical_ipv6_addr(addr);
 
-		rpc = homa_rpc_find_server(hsk, &canonical_dest, args.id);
+		rpc = homa_rpc_find_server(hsk, &canonical_dest, id);
 		if (!rpc) {
 			/* Return without an error if the RPC doesn't exist;
 			 * this could be totally valid (e.g. client is
@@ -1399,7 +1401,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		INC_METRIC(server_responses_started, 1);
 		INC_METRIC(server_response_bytes_started, length);
 	}
-	tt_record1("homa_sendmsg finished, id %d", args.id);
+	tt_record1("homa_sendmsg finished, id %d", id);
 	return 0;
 
 error:
@@ -1414,7 +1416,7 @@ error_dont_end_rpc:
 		homa_rpc_unlock(rpc);
 	}
 	tt_record2("homa_sendmsg returning error %d for id %d",
-		   result, args.id);
+		   result, id);
 	return result;
 }
 
