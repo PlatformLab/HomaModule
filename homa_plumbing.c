@@ -2169,7 +2169,8 @@ write_done:
 			out_len += scnprintf(p + out_len, *lenp - out_len, " ");
 		out_len += scnprintf(p + out_len, *lenp - out_len, "%d", i);
 		for (j = 0; j < NUM_GEN3_SOFTIRQ_CORES; j++)
-			out_len += scnprintf(p + out_len, *lenp - out_len, " %d",
+			out_len += scnprintf(p + out_len, *lenp - out_len,
+					     " %d",
 					     offload_core->gen3_softirq_cores[j]);
 	}
 	out_len += scnprintf(p + out_len, *lenp - out_len, "\n");
