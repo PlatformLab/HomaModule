@@ -107,6 +107,7 @@ void homa_client(int fd, char *buf_region, struct sockaddr_in *daddr, int size,
 		memset(&send_args, 0, sizeof(send_args));
 		send_args.completion_cookie = cookie;
 		cookie++;
+		send_args.id_out = (uintptr_t)&send_args.id;
 		send_args.flags = HOMA_SENDMSG_PRIVATE;
 
 		/* Initialize the parameter block for sendmsg. */
@@ -120,7 +121,7 @@ void homa_client(int fd, char *buf_region, struct sockaddr_in *daddr, int size,
 		send_hdr.msg_iov = &vec;
 		send_hdr.msg_iovlen = 1;
 		send_hdr.msg_control = &send_args;
-		send_hdr.msg_controllen = 0;   /* See Homa man page. */
+		send_hdr.msg_controllen = sizeof(send_args);
 		send_hdr.msg_flags = 0;
 
 		/* Send the request. */

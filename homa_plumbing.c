@@ -527,7 +527,7 @@ int __init homa_load(void)
 #endif /* See strip.py */
 
 	/* Detect size changes in uAPI structs. */
-	BUILD_BUG_ON(sizeof(struct homa_sendmsg_args) != 24);
+	BUILD_BUG_ON(sizeof(struct homa_sendmsg_args) != 32);
 	BUILD_BUG_ON(sizeof(struct homa_recvmsg_args) != 88);
 #ifndef __STRIP__ /* See strip.py */
 	BUILD_BUG_ON(sizeof(struct homa_abort_args) != 32);
@@ -1231,7 +1231,7 @@ int homa_getsockopt(struct sock *sk, int level, int optname,
  * homa_sendmsg() - Send a request or response message on a Homa socket.
  * @sk:     Socket on which the system call was invoked.
  * @msg:    Structure describing the message to send; the msg_control
- *          field points to additional information.
+ *          field holds a struct homa_sendmsg_args.
  * @length: Number of bytes of the message.
  * Return:  0 on success, otherwise a negative errno. Sets hsk->error_msg
  *          on errors.
@@ -1259,18 +1259,14 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		goto error;
 	}
 
-	if (unlikely(!msg->msg_control_is_user)) {
-		tt_record("homa_sendmsg error: !msg->msg_control_is_user");
-		homa_sock_set_msg(hsk, "msg_controllen must be 0 for sendmsg");
+	/* Validate msg_control (it better have been copied to kernel space). */
+	if (unlikely(msg->msg_control_is_user || !msg->msg_control ||
+		     msg->msg_controllen != sizeof(args))) {
+		homa_sock_set_msg(hsk, "invalid msg_controllen in sendmsg");
 		result = -EINVAL;
 		goto error;
 	}
-	if (unlikely(copy_from_user(&args, msg->msg_control_user,
-				    sizeof(args)))) {
-		homa_sock_set_msg(hsk, "invalid address for msg_control argument to sendmsg");
-		result = -EFAULT;
-		goto error;
-	}
+	memcpy(&args, msg->msg_control, sizeof(args));
 	if (args.flags & ~HOMA_SENDMSG_VALID_FLAGS ||
 	    args.reserved != 0) {
 		homa_sock_set_msg(hsk, "reserved fields in homa_sendmsg_args must be zero");
@@ -1336,10 +1332,11 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		args.id = rpc->id;
 		homa_rpc_unlock(rpc); /* Locked by homa_rpc_alloc_client. */
 
-		if (unlikely(copy_to_user(msg->msg_control_user,
-					  &args, sizeof(args)))) {
+		if (args.id_out &&
+		    unlikely(copy_to_user(u64_to_user_ptr(args.id_out),
+					  &args.id, sizeof(args.id)))) {
 			homa_rpc_lock(rpc);
-			homa_sock_set_msg(hsk, "couldn't update homa_sendmsg_args argument to sendmsg: read-only?");
+			homa_sock_set_msg(hsk, "couldn't store RPC id at id_out for sendmsg");
 			result = -EFAULT;
 			goto error;
 		}

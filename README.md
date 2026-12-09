@@ -96,6 +96,11 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
      sysctl mechanism. For details, see the man page `homa.7`.
 
 ## Significant changes
+- December 2026: sendmsg API change: msg_controllen must now be
+  sizeof(struct homa_sendmsg_args) (it used to be 0). sendmsg no longer
+  overwrites the id field; instead, it stores the id of a new RPC at the
+  address given by the id_out field. To preserve the old behavior, make
+  the id_out field point to the id field. See man/sendmsg.2 for details.
 - November 2026: Backed out the protocol change immediately below
   (addition of START_MSG, etc.)
 - September 2026: Protocol change in granting mechanism. Messages that

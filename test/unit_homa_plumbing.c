@@ -89,9 +89,8 @@ FIXTURE_SETUP(homa_plumbing)
 			2, 200);
 	self->sendmsg_hdr.msg_control = &self->sendmsg_args;
 	self->sendmsg_hdr.msg_controllen = sizeof(self->sendmsg_args);
-	self->sendmsg_hdr.msg_control_is_user = 1;
-	self->sendmsg_args.id = 0;
-	self->sendmsg_args.completion_cookie = 0;
+	self->sendmsg_hdr.msg_control_is_user = 0;
+	memset(&self->sendmsg_args, 0, sizeof(self->sendmsg_args));
 	self->optval.user = (void *) 0x100000;
 	self->optval.is_kernel = 0;
 	unit_log_clear();
@@ -939,22 +938,29 @@ TEST_F(homa_plumbing, homa_sendmsg__msg_name_null)
 		     self->hsk.error_msg);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 }
-TEST_F(homa_plumbing, homa_sendmsg__msg_control_not_in_user_space)
+TEST_F(homa_plumbing, homa_sendmsg__invalid_msg_control)
 {
-	self->sendmsg_hdr.msg_control_is_user = 0;
+	/* First attempt: msg_control is in user space. */
+	self->sendmsg_hdr.msg_control_is_user = 1;
 	EXPECT_EQ(EINVAL, -homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
-	EXPECT_STREQ("msg_controllen must be 0 for sendmsg",
-		     self->hsk.error_msg);
-	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
-}
-TEST_F(homa_plumbing, homa_sendmsg__cant_read_msg_control)
-{
-	mock_copy_data_errors = 1;
-	EXPECT_EQ(EFAULT, -homa_sendmsg(&self->hsk.inet.sk,
+	EXPECT_STREQ("invalid msg_controllen in sendmsg", self->hsk.error_msg);
+
+	/* Second attempt: msg_control is NULL. */
+	self->sendmsg_hdr.msg_control_is_user = 0;
+	self->sendmsg_hdr.msg_control = NULL;
+	self->hsk.error_msg = NULL;
+	EXPECT_EQ(EINVAL, -homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
-	EXPECT_STREQ("invalid address for msg_control argument to sendmsg",
-		     self->hsk.error_msg);
+	EXPECT_STREQ("invalid msg_controllen in sendmsg", self->hsk.error_msg);
+
+	/* Third attempt: msg_controllen is wrong. */
+	self->sendmsg_hdr.msg_control = &self->sendmsg_args;
+	self->sendmsg_hdr.msg_controllen = sizeof(self->sendmsg_args) - 1;
+	self->hsk.error_msg = NULL;
+	EXPECT_EQ(EINVAL, -homa_sendmsg(&self->hsk.inet.sk,
+		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_STREQ("invalid msg_controllen in sendmsg", self->hsk.error_msg);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 }
 TEST_F(homa_plumbing, homa_sendmsg__illegal_flag)
@@ -1036,29 +1042,44 @@ TEST_F(homa_plumbing, homa_sendmsg__error_in_homa_message_out_init_for_request)
 	EXPECT_STREQ("route has MTU too small for Homa", self->hsk.error_msg);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 }
-TEST_F(homa_plumbing, homa_sendmsg__cant_update_user_arguments)
+TEST_F(homa_plumbing, homa_sendmsg__request_no_id_out)
 {
+	atomic64_set(&self->homa.next_outgoing_id, 1234);
+	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
+		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_SUBSTR("xmit DATA 200@0", unit_log_get());
+	EXPECT_NOSUBSTR("_copy_to_user copied", unit_log_get());
+	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
+}
+TEST_F(homa_plumbing, homa_sendmsg__cant_store_id)
+{
+	u64 id = 0;
+
 	mock_copy_to_user_errors = 1;
 	atomic64_set(&self->homa.next_outgoing_id, 1234);
+	self->sendmsg_args.id_out = (uintptr_t)&id;
 	EXPECT_EQ(EFAULT, -homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
-	EXPECT_STREQ("couldn't update homa_sendmsg_args argument to sendmsg: read-only?",
+	EXPECT_STREQ("couldn't store RPC id at id_out for sendmsg",
 		     self->hsk.error_msg);
+	EXPECT_EQ(0, id);
 	EXPECT_SUBSTR("xmit DATA 200@0", unit_log_get());
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 }
 TEST_F(homa_plumbing, homa_sendmsg__request_sent_successfully)
 {
 	struct homa_rpc *crpc;
+	u64 id = 0;
 
 	atomic64_set(&self->homa.next_outgoing_id, 1234);
 	self->sendmsg_args.completion_cookie = 88888;
+	self->sendmsg_args.id_out = (uintptr_t)&id;
 	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
 	EXPECT_SUBSTR("xmit DATA 200@0", unit_log_get());
-	EXPECT_EQ(1234L, self->sendmsg_args.id);
+	EXPECT_EQ(1234L, id);
 	ASSERT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
-	crpc = homa_rpc_find_client(&self->hsk, self->sendmsg_args.id);
+	crpc = homa_rpc_find_client(&self->hsk, id);
 	ASSERT_NE(NULL, crpc);
 	EXPECT_EQ(88888, crpc->completion_cookie);
 	homa_rpc_unlock(crpc);
@@ -1149,7 +1170,7 @@ TEST_F(homa_plumbing, homa_sendmsg__homa_tx_copy_from_user_returns_error)
 			self->server_id, 2000, 100);
 
 	self->sendmsg_args.id = self->server_id;
-	mock_copy_data_errors = 2;
+	mock_copy_data_errors = 1;
 	EXPECT_EQ(EFAULT, -homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
 	EXPECT_STREQ("error copying response message data from user space",

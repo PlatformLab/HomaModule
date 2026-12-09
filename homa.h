@@ -50,22 +50,27 @@
  */
 struct homa_sendmsg_args {
 	/**
-	 * @id: (in/out) An initial value of 0 means a new request is
-	 * being sent; nonzero means the message is a reply to the given
-	 * id. If the message is a request, then the value is modified to
-	 * hold the id of the new RPC.
+	 * @id: 0 means a new request is being sent; nonzero means the
+	 * message is a reply to the given id.
 	 */
 	__u64 id;
 
 	/**
-	 * @completion_cookie: (in) Used only for request messages; will be
+	 * @completion_cookie: Used only for request messages; will be
 	 * returned by recvmsg when the RPC completes. Typically used to
 	 * locate app-specific info about the RPC.
 	 */
 	__u64 completion_cookie;
 
 	/**
-	 * @flags: (in) OR-ed combination of bits that control the operation.
+	 * @id_out: Used only for request messages. If nonzero, it is
+	 * the user-space address of a __u64; the id of the new RPC will be
+	 * stored there.
+	 */
+	__u64 id_out;
+
+	/**
+	 * @flags: OR-ed combination of bits that control the operation.
 	 * See below for values.
 	 */
 	__u32 flags;

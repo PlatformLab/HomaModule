@@ -184,8 +184,8 @@ void test_fill_memory(int fd, const sockaddr_in_union *dest, char *request)
 	iov.iov_len = 1;
 	init_sendmsg_hdrs(&msghdr, &homa_args, &iov, 1, &dest->sa,
 			  sockaddr_size(&dest->sa));
+	homa_args.id_out = 0;
 	for (int i = 1; i <= count; i++) {
-		homa_args.id = 0;
 		status = sendmsg(fd, &msghdr, 0);
 		if (status < 0) {
 			printf("Error in sendmsg: %s\n",
@@ -370,9 +370,8 @@ void test_private(int fd, const sockaddr_in_union *dest, char *request)
 			  sockaddr_size(&dest->sa));
 	homa_args.flags = HOMA_SENDMSG_PRIVATE;
 	for (i = 0; i < 3; i++) {
-		homa_args.id = 0;
+		homa_args.id_out = (uintptr_t)&ids[i];
 		status = sendmsg(fd, &msghdr, 0);
-		ids[i] = homa_args.id;
 		if (status < 0) {
 			printf("Error in sendmsg: %s\n", strerror(errno));
 			return;
