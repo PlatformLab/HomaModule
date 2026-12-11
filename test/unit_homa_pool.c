@@ -254,6 +254,8 @@ TEST_F(homa_pool, homa_pool_enqueue__basics)
 			&self->server_ip, 4000, 100, 1000, 2*HOMA_BPAGE_SIZE);
 	unit_client_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, &self->client_ip,
 			&self->server_ip, 4000, 102, 1000, 2000);
+	unit_client_rpc(&self->hsk, UNIT_RCVD_ONE_PKT, &self->client_ip,
+			&self->server_ip, 4000, 104, 1000, 2*HOMA_BPAGE_SIZE);
 
 	ASSERT_EQ(0, pool->free_bpages);
 	ASSERT_FALSE(list_empty(&self->hsk.buffer_pool->waiting_for_bufs));
@@ -268,10 +270,14 @@ TEST_F(homa_pool, homa_pool_enqueue__basics)
 				  &self->hsk.buffer_pool->waiting_for_bufs));
 	rpc = list_next_entry(rpc, buf_links);
 	EXPECT_EQ(100, rpc->id);
+	ASSERT_FALSE(list_is_last(&rpc->buf_links,
+				  &self->hsk.buffer_pool->waiting_for_bufs));
+	rpc = list_next_entry(rpc, buf_links);
+	EXPECT_EQ(104, rpc->id);
 	EXPECT_TRUE(list_is_last(&rpc->buf_links,
 				 &self->hsk.buffer_pool->waiting_for_bufs));
 #ifndef __STRIP__ /* See strip.py */
-	EXPECT_EQ(3, homa_metrics_per_cpu()->buffer_alloc_failures);
+	EXPECT_EQ(4, homa_metrics_per_cpu()->buffer_alloc_failures);
 #endif /* See strip.py */
 }
 TEST_F(homa_pool, homa_pool_enqueue__error_conditions)

@@ -229,6 +229,18 @@ void homa_pool_enqueue(struct homa_pool *pool, struct homa_rpc *rpc)
 	if (rpc->state == RPC_DEAD || WARN_ON_ONCE(!list_empty(&rpc->buf_links)))
 		return;
 
+	/* The list is sorted by length. If no queued RPC is longer than @rpc,
+	 * add @rpc at the tail without walking the list.
+	 */
+	if (!list_empty(&pool->waiting_for_bufs)) {
+		other = list_last_entry(&pool->waiting_for_bufs,
+					struct homa_rpc, buf_links);
+		if (other->msgin.length <= rpc->msgin.length) {
+			list_add_tail(&rpc->buf_links, &pool->waiting_for_bufs);
+			return;
+		}
+	}
+
 	/* Find the first queued RPC that is longer than @rpc. If there is
 	 * none, &other->buf_links ends up pointing to the list head, so
 	 * @rpc is added at the tail.
