@@ -148,7 +148,6 @@ void homa_peer_free_net(struct homa_net *hnet)
 	struct rhashtable_iter iter;
 	struct homa_route *route;
 
-	spin_lock_bh(&peertab->lock);
 	rhashtable_walk_enter(&peertab->route_ht, &iter);
 	rhashtable_walk_start(&iter);
 	while (1) {
@@ -159,19 +158,12 @@ void homa_peer_free_net(struct homa_net *hnet)
 			continue;
 		if (route->key.hnet != hnet)
 			continue;
-		if (rhashtable_remove_fast(&peertab->route_ht,
-					   &route->ht_linkage,
-					   route_ht_params) == 0) {
-			homa_route_release(route);
-			hnet->num_routes--;
-			peertab->num_routes--;
-		}
+		homa_route_remove(route, peertab);
 	}
 	rhashtable_walk_stop(&iter);
 	rhashtable_walk_exit(&iter);
 	WARN(hnet->num_routes != 0, "%s ended up with hnet->num_routes %d",
 	     __func__, hnet->num_routes);
-	spin_unlock_bh(&peertab->lock);
 
 	/* homa_route_free uses hnet, which will be freed as soon as we
 	 * return, so wait for the callbacks queued above.
@@ -539,7 +531,7 @@ void homa_route_remove(struct homa_route *route, struct homa_peertab *peertab)
 		homa_route_release(route);
 		peertab->num_routes--;
 		route->key.hnet->num_routes--;
-		tt_record1("homa_route_remove removed invalid route for 0x%x",
+		tt_record1("homa_route_remove removed route for 0x%x",
 			   tt_addr(route->peer->addr));
 	}
 	spin_unlock_bh(&peertab->lock);
@@ -593,29 +585,18 @@ void homa_route_gc(struct homa_peertab *peertab)
 	int num_victims;
 	int i;
 
-	spin_lock_bh(&peertab->lock);
-	if (peertab->num_routes < peertab->gc_threshold)
-		goto done;
+	if (READ_ONCE(peertab->num_routes) < peertab->gc_threshold)
+		return;
+
+	/* Keeps victims from being freed before they are removed (the
+	 * walk's RCU read lock ends in homa_route_pick_victims).
+	 */
+	rcu_read_lock();
 	num_victims = homa_route_pick_victims(peertab, victims,
 					      EVICT_BATCH_SIZE);
-	if (num_victims == 0)
-		goto done;
-
-	for (i = 0; i < num_victims; i++) {
-		struct homa_route *route = victims[i];
-
-		if (rhashtable_remove_fast(&peertab->route_ht,
-					   &route->ht_linkage,
-					   route_ht_params) == 0) {
-			peertab->num_routes--;
-			route->key.hnet->num_routes--;
-			tt_record1("homa_route_gc removed route for 0x%x",
-				   tt_addr(route->peer->addr));
-			homa_route_release(route);
-		}
-	}
-done:
-	spin_unlock_bh(&peertab->lock);
+	for (i = 0; i < num_victims; i++)
+		homa_route_remove(victims[i], peertab);
+	rcu_read_unlock();
 }
 
 /**
@@ -669,7 +650,7 @@ int homa_route_pick_victims(struct homa_peertab *peertab,
 		if (idle < peertab->idle_jiffies_min)
 			continue;
 		if (idle < peertab->idle_jiffies_max &&
-		    route->key.hnet->num_routes <= peertab->net_max)
+		    READ_ONCE(route->key.hnet->num_routes) <= peertab->net_max)
 			continue;
 
 		/* Sort the candidate into the existing list of victims. */
@@ -710,14 +691,14 @@ int homa_route_prefer_evict(struct homa_peertab *peertab,
 	/* Prefer a route whose homa_net is over its limit; if both are either
 	 * over or under, then prefer the route with the longest idle time.
 	 */
-	if (route1->key.hnet->num_routes > peertab->net_max) {
-		if (route2->key.hnet->num_routes <= peertab->net_max)
+	if (READ_ONCE(route1->key.hnet->num_routes) > peertab->net_max) {
+		if (READ_ONCE(route2->key.hnet->num_routes) <= peertab->net_max)
 			return true;
 		else
 			return time_before(route1->access_jiffies,
 					   route2->access_jiffies);
 	}
-	if (route2->key.hnet->num_routes > peertab->net_max)
+	if (READ_ONCE(route2->key.hnet->num_routes) > peertab->net_max)
 		return false;
 	else
 		return time_before(route1->access_jiffies,

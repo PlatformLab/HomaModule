@@ -25,7 +25,9 @@ struct homa_rpc;
 struct homa_peertab {
 	/**
 	 * @lock: Used to synchronize updates to @peer_ht, @route_ht, as well
-	 * as other operations on this object.
+	 * as other operations on this object. Must not be held while walking
+	 * @route_ht: rhashtable walks acquire the table's internal lock
+	 * without disabling softirqs, but @lock is acquired in softirqs.
 	 */
 	spinlock_t lock;
 
@@ -40,11 +42,15 @@ struct homa_peertab {
 
 	/**
 	 * @route_ht_iter: Used to scan route_ht to find routes to garbage
-	 * collect.
+	 * collect. Used only by homa_route_gc, which runs only in the timer
+	 * thread, so it needs no synchronization.
 	 */
 	struct rhashtable_iter route_ht_iter;
 
-	/** @num_routes: Total number of objects currently in @route_ht. */
+	/**
+	 * @num_routes: Total number of objects currently in @route_ht.
+	 * Modified only under @lock; may be read without it (use READ_ONCE).
+	 */
 	int num_routes;
 
 	/**

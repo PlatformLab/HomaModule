@@ -540,7 +540,8 @@ struct homa_net {
 
 	/**
 	 * @num_routes: The total number of struct homa_routes that exist
-	 * for this namespace. Managed by homa_peer.c under the peertab lock.
+	 * for this namespace. Modified only under the peertab lock; may be
+	 * read without it (use READ_ONCE).
 	 */
 	int num_routes;
 };

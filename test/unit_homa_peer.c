@@ -479,6 +479,20 @@ static void free_hook(char *id)
 		FAIL("hook_route wasn't in hash table");
 	hook_route = NULL;
 }
+/* Hook function that removes a route from the hash table without freeing
+ * it.
+ */
+static void unlink_hook(char *id)
+{
+	if (strcmp(id, "spin_lock") != 0 || !hook_route)
+		return;
+
+	if (rhashtable_remove_fast(&hook_peertab->route_ht,
+				   &hook_route->ht_linkage,
+				   route_ht_params) != 0)
+		FAIL("hook_route wasn't in hash table");
+	hook_route = NULL;
+}
 TEST_F(homa_peer, homa_route_get__race_with_homa_route_release)
 {
 	struct homa_route *route, *route2;
@@ -678,6 +692,40 @@ TEST_F(homa_peer, homa_route_gc__no_suitable_candidates)
 	unit_log_clear();
 	homa_route_gc(peertab);
 	EXPECT_STREQ("", unit_log_get());
+}
+
+TEST_F(homa_peer, homa_route_gc__victim_removed_after_selection)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+	struct homa_route *route;
+
+	jiffies = 300;
+	route = homa_route_get(&self->hsk, ip1111);
+	homa_route_release(route);
+
+	jiffies = peertab->idle_jiffies_max + 1000;
+	peertab->num_routes = peertab->gc_threshold;
+
+	/* Remove the route from the table between victim selection
+	 * and removal.
+	 */
+	unit_hook_register(unlink_hook);
+	hook_route = route;
+	hook_peertab = peertab;
+
+	unit_log_clear();
+	homa_route_gc(peertab);
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_EQ(NULL, hook_route);
+	EXPECT_EQ(1, refcount_read(&route->refs));
+	EXPECT_EQ(1, self->hnet->num_routes);
+	EXPECT_EQ(peertab->gc_threshold, peertab->num_routes);
+	EXPECT_EQ(0, unit_count_routes(&self->homa));
+
+	/* Clean up for the hook's simulated removal. */
+	self->hnet->num_routes = 0;
+	peertab->num_routes = 0;
+	homa_route_release(route);
 }
 
 TEST_F(homa_peer, homa_route_pick_victims__hash_table_wraparound)
