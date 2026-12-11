@@ -60,12 +60,6 @@ struct homa_peertab {
 	bool route_ht_valid;
 
 	/**
-	 * @gc_stop_count: Nonzero means that route garbage collection
-	 * should not be performed (conflicting state changes are underway).
-	 */
-	int gc_stop_count;
-
-	/**
 	 * @gc_threshold: If @num_routes is less than this, don't bother
 	 * doing any route garbage collection. Set externally via sysctl.
 	 */
@@ -112,9 +106,6 @@ struct homa_peertab {
 	 */
 	struct ctl_table_header *sysctl_header;
 #endif /* See strip.py */
-
-	/** @rcu_head: Holds state of a pending call_rcu invocation. */
-	struct rcu_head rcu_head;
 };
 
 /**
@@ -302,7 +293,7 @@ struct homa_route {
 	 * @refs: Number of outstanding references to this object. Includes
 	 * one reference for the entry in peertab->route_ht, plus one for each
 	 * call to homa_route_get that has not been canceled by a call to
-	 * homa_peer_route_release; the object will be freed (via RCU) when
+	 * homa_route_release; the object will be freed (via RCU) when
 	 * this count becomes zero.
 	 *
 	 * On its own cache line (together with @access_jiffies): both are
@@ -314,7 +305,8 @@ struct homa_route {
 
 	/**
 	 * @access_jiffies: Time in jiffies of most recent access to this
-	 * object; used for garbage collection.
+	 * object; used for garbage collection. Accessed without
+	 * synchronization (use READ_ONCE and WRITE_ONCE).
 	 */
 	unsigned long access_jiffies;
 
@@ -331,10 +323,11 @@ struct homa_route {
 
 	/**
 	 * @num_acks: the number of (initial) entries in @acks that
-	 * currently hold valid information. homa_route_get_acks reads it
-	 * without the lock as a fast-path check, which is racy, but the
-	 * worst that can happen is a wasted lock or an ack that waits for
-	 * the next packet.
+	 * currently hold valid information. Modified only under @lock (with
+	 * WRITE_ONCE). homa_route_get_acks reads it without the lock (with
+	 * READ_ONCE) as a fast-path check, which is racy, but the worst that
+	 * can happen is a wasted lock or an ack that waits for the next
+	 * packet.
 	 */
 	int num_acks;
 
@@ -347,8 +340,6 @@ struct homa_route {
 	struct homa_ack acks[HOMA_MAX_ACKS_PER_PKT];
 };
 
-void     homa_dst_refresh(struct homa_peertab *peertab,
-			  struct homa_peer *peer, struct homa_sock *hsk);
 struct homa_peer
 	*homa_peer_alloc(struct homa_sock *hsk, const struct in6_addr *addr);
 struct homa_peertab
@@ -360,7 +351,6 @@ void     homa_peer_free_net(struct homa_net *hnet);
 void     homa_peer_free_peertab(struct homa_peertab *peertab);
 struct homa_peer
 	*homa_peer_get(struct homa_sock *hsk, const struct in6_addr *addr);
-void     homa_peer_release_fn(void *object, void *dummy);
 void     homa_peer_update_sysctl_deps(struct homa_peertab *peertab);
 void     homa_peer_set_cutoffs(struct homa_peer *peer, int c0, int c1,
 			       int c2, int c3, int c4, int c5, int c6, int c7);
@@ -376,7 +366,6 @@ struct homa_route
 				    const struct in6_addr *addr);
 int      homa_route_get_acks(struct homa_route *route, int count,
 			     struct homa_ack *dst);
-u32      homa_route_hash(const void *data, u32 len, u32 seed);
 void     homa_route_lock_slow(struct homa_route *route);
 int      homa_route_pick_victims(struct homa_peertab *peertab,
 				 struct homa_route *victims[], int max_victims);
@@ -542,12 +531,12 @@ static inline void homa_route_key_init(struct homa_route_key *key,
 #ifdef CONFIG_XFRM
 	key->sk_policy_out = rcu_dereference(hsk->sock.sk_policy[XFRM_POLICY_OUT]);
 #endif
-	key->uid = hsk->sock.sk_uid;
-	key->mark = hsk->sock.sk_mark;
+	key->uid = READ_ONCE(hsk->sock.sk_uid);
+	key->mark = READ_ONCE(hsk->sock.sk_mark);
 	flowic.flowic_secid = 0;
 	security_sk_classify_flow(&hsk->sock, &flowic);
 	key->secid = flowic.flowic_secid;
-	key->bound_dev_if = hsk->sock.sk_bound_dev_if;
+	key->bound_dev_if = READ_ONCE(hsk->sock.sk_bound_dev_if);
 }
 
 #endif /* _HOMA_PEER_H */

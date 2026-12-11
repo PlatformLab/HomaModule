@@ -1183,6 +1183,21 @@ TEST_F(homa_peer, homa_peer_update_sysctl_deps)
 	EXPECT_EQ(10*HZ, peertab->idle_jiffies_min);
 	EXPECT_EQ(100*HZ, peertab->idle_jiffies_max);
 }
+TEST_F(homa_peer, homa_peer_update_sysctl_deps__clamp_values)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+
+	peertab->gc_threshold = -1;
+	peertab->net_max = -1;
+	peertab->idle_secs_min = -1;
+	peertab->idle_secs_max = INT_MAX;
+	homa_peer_update_sysctl_deps(peertab);
+	EXPECT_EQ(0, peertab->gc_threshold);
+	EXPECT_EQ(0, peertab->net_max);
+	EXPECT_EQ(0, peertab->idle_jiffies_min);
+	EXPECT_EQ(INT_MAX / HZ, peertab->idle_secs_max);
+	EXPECT_EQ(INT_MAX / HZ * HZ, peertab->idle_jiffies_max);
+}
 
 /*--------------------------------------
  * Functions in homa_peer.h
