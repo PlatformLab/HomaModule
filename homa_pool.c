@@ -77,13 +77,13 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	 * without GFP_ATOMIC.
 	 */
 	num_bpages = region_size >> HOMA_BPAGE_SHIFT;
-	refs = kmalloc_array(num_bpages, sizeof(atomic_t),
-			     GFP_KERNEL | __GFP_ZERO | __GFP_ACCOUNT |
-			     __GFP_NOWARN);
+	refs = kvmalloc_array(num_bpages, sizeof(atomic_t),
+			      GFP_KERNEL | __GFP_ZERO | __GFP_ACCOUNT |
+			      __GFP_NOWARN);
 	if (!refs)
 		return -ENOMEM;
-	free_stack = kmalloc_array(num_bpages, sizeof(*free_stack),
-				   GFP_KERNEL | __GFP_ACCOUNT | __GFP_NOWARN);
+	free_stack = kvmalloc_array(num_bpages, sizeof(*free_stack),
+				    GFP_KERNEL | __GFP_ACCOUNT | __GFP_NOWARN);
 	if (!free_stack) {
 		result = -ENOMEM;
 		goto error;
@@ -122,8 +122,8 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	return 0;
 
 error:
-	kfree(refs);
-	kfree(free_stack);
+	kvfree(refs);
+	kvfree(free_stack);
 	free_percpu(cores);
 	return result;
 }
@@ -154,8 +154,8 @@ void homa_pool_free(struct homa_pool *pool)
 #endif /* __UNIT_TEST__ */
 
 	if (homa_pool_exists(pool)) {
-		kfree(pool->free_stack);
-		kfree(pool->refs);
+		kvfree(pool->free_stack);
+		kvfree(pool->refs);
 		free_percpu(pool->cores);
 		pool->region = NULL;
 	}
