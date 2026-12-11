@@ -232,7 +232,8 @@ struct homa_route_key {
 
 	/**
 	 * @sk_policy_out: sk->sk_policy[XFRM_POLICY_OUT]: uniquely
-	 * determines IPsec policy, if any.
+	 * determines IPsec policy, if any. Always NULL if CONFIG_XFRM
+	 * isn't defined.
 	 */
 	struct xfrm_policy *sk_policy_out;
 
@@ -532,7 +533,9 @@ static inline void homa_route_key_init(struct homa_route_key *key,
 		key->saddr = hsk->inet.pinet6->saddr;
 	key->daddr = *daddr;
 	key->hnet = hsk->hnet;
+#ifdef CONFIG_XFRM
 	key->sk_policy_out = rcu_dereference(hsk->sock.sk_policy[XFRM_POLICY_OUT]);
+#endif
 	key->uid = hsk->sock.sk_uid;
 	key->mark = hsk->sock.sk_mark;
 	flowic.flowic_secid = 0;
