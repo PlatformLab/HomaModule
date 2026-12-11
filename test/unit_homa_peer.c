@@ -209,6 +209,19 @@ TEST_F(homa_peer, homa_peer_alloc__success)
 #endif /* See strip.py */
 	homa_peer_free(peer);
 }
+TEST_F(homa_peer, homa_peer_alloc__charge_memcg)
+{
+	struct homa_peer *peer;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	unit_log_clear();
+	peer = homa_peer_alloc(&self->hsk, ip1111);
+	ASSERT_FALSE(IS_ERR(peer));
+	EXPECT_STREQ("kmalloc charged to memcg", unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
+	homa_peer_free(peer);
+}
 TEST_F(homa_peer, homa_peer_alloc__kmalloc_error)
 {
 	struct homa_peer *peer;
@@ -297,6 +310,21 @@ TEST_F(homa_peer, homa_route_alloc__success)
 #ifndef __STRIP__ /* See strip.py */
 	EXPECT_EQ(1, homa_metrics_per_cpu()->route_allocs);
 #endif /* See strip.py */
+	homa_route_free(&route->rcu_head);
+}
+TEST_F(homa_peer, homa_route_alloc__charge_memcg)
+{
+	struct homa_route_key key;
+	struct homa_route *route;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	homa_route_key_init(&key, &self->hsk, ip1111);
+	unit_log_clear();
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_STREQ("kmalloc charged to memcg", unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
 	homa_route_free(&route->rcu_head);
 }
 TEST_F(homa_peer, homa_route_alloc__kmalloc_error)

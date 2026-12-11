@@ -266,6 +266,8 @@ extern u64         mock_softirq_pending_mask;
 extern int         mock_sysctl_intval;
 extern struct task_struct
 		   mock_task;
+extern struct mem_cgroup
+		   *mock_active_memcg;
 extern int         mock_total_spin_locks;
 extern int         mock_trylock_errors;
 extern u64         mock_tt_cycles;

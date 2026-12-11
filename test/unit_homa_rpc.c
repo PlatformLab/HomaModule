@@ -188,6 +188,24 @@ TEST_F(homa_rpc, homa_rpc_alloc_server__already_exists)
 	homa_rpc_unlock(srpc3);
 	EXPECT_EQ(srpc3, srpc1);
 }
+TEST_F(homa_rpc, homa_rpc_alloc_server__charge_memcg)
+{
+	struct homa_rpc *srpc;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	unit_log_clear();
+	srpc = homa_rpc_alloc_server(&self->hsk, self->client_ip,
+				     &self->data);
+	ASSERT_FALSE(IS_ERR(srpc));
+	homa_rpc_unlock(srpc);
+
+	/* The RPC, its peer, and its route are all charged. */
+	EXPECT_STREQ("kmalloc charged to memcg; kmalloc charged to memcg; "
+		     "kmalloc charged to memcg", unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
+	homa_rpc_end(srpc);
+}
 TEST_F(homa_rpc, homa_rpc_alloc_server__malloc_error)
 {
 	struct homa_rpc *srpc;

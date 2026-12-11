@@ -577,6 +577,35 @@ static inline bool homa_sock_wmem_avl(struct homa_sock *hsk)
 }
 
 /**
+ * homa_sock_kzalloc() - Allocate zeroed memory with GFP_ATOMIC, charging it
+ * to the memory cgroup of a socket (if the socket has one).
+ * @hsk:   Socket whose memory cgroup should be charged.
+ * @size:  Number of bytes to allocate.
+ * Return: The new memory, or NULL if it couldn't be allocated.
+ */
+static inline void *homa_sock_kzalloc(struct homa_sock *hsk, size_t size)
+{
+	struct mem_cgroup *memcg, *old;
+	void *result;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
+	memcg = hsk->sock.sk_memcg;
+#else
+	memcg = mem_cgroup_from_sk(&hsk->sock);
+#endif
+	if (!memcg)
+		return kzalloc(size, GFP_ATOMIC);
+
+	/* Callers may run in softirq context, where current is unrelated
+	 * to @hsk, so the memcg must be specified explicitly.
+	 */
+	old = set_active_memcg(memcg);
+	result = kzalloc(size, GFP_ATOMIC | __GFP_ACCOUNT);
+	set_active_memcg(old);
+	return result;
+}
+
+/**
  * homa_sock_set_msg() - Record information about the most recent error
  * on a socket, for retrieval by applications via HOMAIOCINFO.
  * @hsk:     Socket on which the error occurred.

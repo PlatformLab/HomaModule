@@ -231,7 +231,7 @@ struct homa_peer *homa_peer_alloc(struct homa_sock *hsk,
 {
 	struct homa_peer *peer;
 
-	peer = kzalloc(sizeof(*peer), GFP_ATOMIC);
+	peer = homa_sock_kzalloc(hsk, sizeof(*peer));
 	if (!peer) {
 		INC_METRIC(peer_kmalloc_errors, 1);
 		homa_sock_set_msg(hsk, "couldn't allocate memory for homa_peer");
@@ -331,7 +331,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 	struct dst_entry *dst;
 	int err;
 
-	route = kzalloc(sizeof(*route), GFP_ATOMIC);
+	route = homa_sock_kzalloc(hsk, sizeof(*route));
 	if (!route) {
 		INC_METRIC(peer_kmalloc_errors, 1);
 		homa_sock_set_msg(hsk, "couldn't allocate memory for homa_route");

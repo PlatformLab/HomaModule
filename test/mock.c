@@ -293,6 +293,9 @@ int mock_page_nid_mask;
 /* Used to collect printk output. */
 char mock_printk_output [5000];
 
+/* Current value of the "active memcg" set by set_active_memcg. */
+struct mem_cgroup *mock_active_memcg;
+
 /* Used as the return values from rhashtable_walk_next calls. */
 void **mock_rht_walk_results;
 int mock_rht_num_walk_results;
@@ -2343,6 +2346,8 @@ void *mock_malloc(size_t size, gfp_t flags, const char *free_type)
 	}
 	if (flags & __GFP_ZERO)
 		memset(block, 0, size);
+	if ((flags & __GFP_ACCOUNT) && mock_active_memcg)
+		unit_log_printf("; ", "kmalloc charged to memcg");
 	if (!kmallocs_in_use)
 		kmallocs_in_use = unit_hash_new();
 	unit_hash_set(kmallocs_in_use, block, free_type);
@@ -2677,7 +2682,10 @@ void mock_rpc_put(struct homa_rpc *rpc)
 
 struct mem_cgroup *mock_set_active_memcg(struct mem_cgroup *memcg)
 {
-	return NULL;
+	struct mem_cgroup *old = mock_active_memcg;
+
+	mock_active_memcg = memcg;
+	return old;
 }
 
 /**
@@ -3070,6 +3078,10 @@ void mock_teardown(void)
 	mock_xmit_prios[0] = 0;
 	mock_log_rcu_sched = 0;
 	mock_log_mallocs = 0;
+	if (mock_active_memcg) {
+		FAIL(" active memcg still set at end of test");
+		mock_active_memcg = NULL;
+	}
 	mock_route_errors = 0;
 	mock_trylock_errors = 0;
 	mock_vmalloc_errors = 0;
