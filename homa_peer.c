@@ -175,19 +175,21 @@ void homa_peer_free_net(struct homa_net *hnet)
  * homa_route_delete_fn() - This function is invoked for each entry in
  * the route_ht hash table by the rhashtable code when the table is being
  * deleted. It frees its argument.
- * @object:     homa_peer to free.
- * @dummy:      Not used.
+ * @object:     homa_route to free.
+ * @arg:        The homa_peertab containing the route.
  */
-void homa_route_delete_fn(void *object, void *dummy)
-	__must_hold(((struct homa_route *)object)->key.hnet->homa->peertab->lock)
+void homa_route_delete_fn(void *object, void *arg)
 {
+	struct homa_peertab *peertab = arg;
 	struct homa_route *route = object;
 
 	/* Must unlink from the peer here (peertab is going away so
 	 * it won't be safe to do it later, if the reference count doesn't
 	 * drop to zero here).
 	 */
+	spin_lock_bh(&peertab->lock);
 	homa_peer_unlink(route);
+	spin_unlock_bh(&peertab->lock);
 	homa_route_release(route);
 }
 
@@ -202,7 +204,7 @@ void homa_peer_free_peertab(struct homa_peertab *peertab)
 		rhashtable_walk_exit(&peertab->route_ht_iter);
 		rhashtable_free_and_destroy(&peertab->route_ht,
 					    homa_route_delete_fn,
-					    NULL);
+					    peertab);
 		rcu_barrier();
 		rhashtable_destroy(&peertab->peer_ht);
 		peertab->route_ht_valid = false;
@@ -289,7 +291,7 @@ struct homa_peer *homa_peer_get(struct homa_sock *hsk,
 	key.hnet = hsk->hnet;
 
 	/* Fast path: use existing entry if it exists. */
-	peer = rhashtable_lookup(&peertab->peer_ht, &key, peer_ht_params);
+	peer = rhashtable_lookup_fast(&peertab->peer_ht, &key, peer_ht_params);
 	if (peer) {
 		refcount_inc(&peer->refs);
 		return peer;

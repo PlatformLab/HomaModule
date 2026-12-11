@@ -170,7 +170,7 @@ TEST_F(homa_peer, homa_route_delete_fn)
 	struct homa_route *route;
 
 	route = homa_route_get(&self->hsk, ip3333);
-	homa_route_delete_fn(route, NULL);
+	homa_route_delete_fn(route, self->homa.peertab);
 	EXPECT_EQ(1, refcount_read(&route->refs));
 	EXPECT_EQ(NULL, route->peer);
 }

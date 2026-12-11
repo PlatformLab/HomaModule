@@ -368,7 +368,7 @@ void     homa_route_add_ack(struct homa_rpc *rpc);
 struct homa_route
 	*homa_route_alloc(struct homa_sock *hsk,
 			  const struct homa_route_key *key);
-void     homa_route_delete_fn(void *object, void *dummy);
+void     homa_route_delete_fn(void *object, void *arg);
 void     homa_route_free(struct rcu_head *head);
 void     homa_route_gc(struct homa_peertab *peertab);
 struct homa_route
