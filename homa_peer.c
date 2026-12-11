@@ -616,7 +616,7 @@ int homa_route_pick_victims(struct homa_peertab *peertab,
 	struct homa_route *route;
 	int num_victims = 0;
 	int to_scan;
-	int i, idle;
+	int i;
 
 	/* Scan 2 routes for every potential victim and keep the "best"
 	 * routes for removal.
@@ -649,10 +649,11 @@ int homa_route_pick_victims(struct homa_peertab *peertab,
 		/* Has this route been idle long enough to be candidate for
 		 * eviction?
 		 */
-		idle = jiffies - route->access_jiffies;
-		if (idle < peertab->idle_jiffies_min)
+		if (time_before(jiffies, route->access_jiffies +
+				peertab->idle_jiffies_min))
 			continue;
-		if (idle < peertab->idle_jiffies_max &&
+		if (time_before(jiffies, route->access_jiffies +
+				peertab->idle_jiffies_max) &&
 		    READ_ONCE(route->key.hnet->num_routes) <= peertab->net_max)
 			continue;
 

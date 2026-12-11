@@ -902,6 +902,22 @@ TEST_F(homa_peer, homa_route_pick_victims__filter_idle_jiffies_max)
 	EXPECT_EQ(routes[2], victims[1]);
 	unit_sock_destroy(&hsk2);
 }
+TEST_F(homa_peer, homa_route_pick_victims__idle_more_than_2_31_jiffies)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+	struct homa_route *routes[1], *victims[5];
+
+	jiffies = 100;
+	routes[0] = homa_route_get(&self->hsk, ip1111);
+	homa_route_release(routes[0]);
+
+	mock_rht_walk_results = (void **)routes;
+	mock_rht_num_walk_results = 1;
+	jiffies = 100 + (1UL << 31) + 50;
+	memset(victims, 0, sizeof(victims));
+	EXPECT_EQ(1, homa_route_pick_victims(peertab, victims, 5));
+	EXPECT_EQ(routes[0], victims[0]);
+}
 TEST_F(homa_peer, homa_route_pick_victims__duplicate_route)
 {
 	struct homa_peertab *peertab = self->homa.peertab;
