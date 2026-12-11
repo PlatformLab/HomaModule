@@ -144,7 +144,14 @@ value of
 .BR EAGAIN
 instead of blocking.
 .SH RETURN VALUE
-The return value is 0 for success and -1 if an error occurred.
+If the message was successfully accepted for transmission the return value is
+the length of the message. If an error occurred the return value is -1.
+If the message is a response but there is no RPC corresponding to
+.B id
+and
+.IR msg ->\c
+.BR msg_name
+then the system call has no effect and 0 is returned.
 .SH ERRORS
 .PP
 When

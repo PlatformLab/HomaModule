@@ -1232,7 +1232,7 @@ int homa_getsockopt(struct sock *sk, int level, int optname,
  * @sk:     Socket on which the system call was invoked.
  * @msg:    Structure describing the message to send; the msg_control
  *          field holds a struct homa_sendmsg_args.
- * @length: Number of bytes of the message.
+ * @length: Number of bytes in the message.
  * Return:  0 on success, otherwise a negative errno. Sets hsk->error_msg
  *          on errors.
  */
@@ -1402,7 +1402,7 @@ int homa_sendmsg(struct sock *sk, struct msghdr *msg, size_t length)
 		INC_METRIC(server_response_bytes_started, length);
 	}
 	tt_record1("homa_sendmsg finished, id %d", id);
-	return 0;
+	return length;
 
 error:
 	if (rpc)

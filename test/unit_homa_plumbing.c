@@ -1045,8 +1045,9 @@ TEST_F(homa_plumbing, homa_sendmsg__error_in_homa_message_out_init_for_request)
 TEST_F(homa_plumbing, homa_sendmsg__request_no_id_out)
 {
 	atomic64_set(&self->homa.next_outgoing_id, 1234);
-	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
-		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_EQ(self->sendmsg_hdr.msg_iter.count,
+		  homa_sendmsg(&self->hsk.inet.sk, &self->sendmsg_hdr,
+			       self->sendmsg_hdr.msg_iter.count));
 	EXPECT_SUBSTR("xmit DATA 200@0", unit_log_get());
 	EXPECT_NOSUBSTR("_copy_to_user copied", unit_log_get());
 	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
@@ -1074,8 +1075,9 @@ TEST_F(homa_plumbing, homa_sendmsg__request_sent_successfully)
 	atomic64_set(&self->homa.next_outgoing_id, 1234);
 	self->sendmsg_args.completion_cookie = 88888;
 	self->sendmsg_args.id_out = (uintptr_t)&id;
-	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
-		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_EQ(self->sendmsg_hdr.msg_iter.count,
+		  homa_sendmsg(&self->hsk.inet.sk, &self->sendmsg_hdr,
+			       self->sendmsg_hdr.msg_iter.count));
 	EXPECT_SUBSTR("xmit DATA 200@0", unit_log_get());
 	EXPECT_EQ(1234L, id);
 	ASSERT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
@@ -1087,8 +1089,9 @@ TEST_F(homa_plumbing, homa_sendmsg__request_sent_successfully)
 #ifndef __STRIP__ /* See strip.py */
 TEST_F(homa_plumbing, homa_sendmsg__request_metrics)
 {
-	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
-		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_EQ(self->sendmsg_hdr.msg_iter.count,
+		  homa_sendmsg(&self->hsk.inet.sk, &self->sendmsg_hdr,
+			       self->sendmsg_hdr.msg_iter.count));
 	EXPECT_EQ(1, homa_metrics_per_cpu()->client_requests_started);
 	EXPECT_EQ(200, homa_metrics_per_cpu()->client_request_bytes_started);
 }
@@ -1115,7 +1118,7 @@ TEST_F(homa_plumbing, homa_sendmsg__response_cant_find_rpc)
 			self->server_id, 2000, 100);
 
 	self->sendmsg_args.id = self->server_id + 1;
-	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
+	EXPECT_EQ(0, homa_sendmsg(&self->hsk.inet.sk,
 		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
 	EXPECT_EQ(RPC_IN_SERVICE, srpc->state);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
@@ -1187,8 +1190,9 @@ TEST_F(homa_plumbing, homa_sendmsg__rpc_freed_during_homa_tx_copy_from_user)
 	unit_hook_register(unlock_hook);
 	hook_rpc = srpc;
 	self->sendmsg_args.id = self->server_id;
-	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
-		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_EQ(self->sendmsg_hdr.msg_iter.count,
+		  homa_sendmsg(&self->hsk.inet.sk, &self->sendmsg_hdr,
+			       self->sendmsg_hdr.msg_iter.count));
 	EXPECT_EQ(RPC_DEAD, srpc->state);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
 }
@@ -1199,8 +1203,9 @@ TEST_F(homa_plumbing, homa_sendmsg__response_succeeds)
 			self->server_id, 2000, 100);
 
 	self->sendmsg_args.id = self->server_id;
-	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
-		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_EQ(self->sendmsg_hdr.msg_iter.count,
+		  homa_sendmsg(&self->hsk.inet.sk, &self->sendmsg_hdr,
+			       self->sendmsg_hdr.msg_iter.count));
 	EXPECT_SUBSTR("xmit DATA 200@0", unit_log_get());
 	EXPECT_EQ(RPC_OUTGOING, srpc->state);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
@@ -1212,8 +1217,9 @@ TEST_F(homa_plumbing, homa_sendmsg__response_metrics)
 			self->client_ip, self->server_ip, self->client_port,
 			self->server_id, 2000, 100);
 	self->sendmsg_args.id = self->server_id;
-	EXPECT_EQ(0, -homa_sendmsg(&self->hsk.inet.sk,
-		&self->sendmsg_hdr, self->sendmsg_hdr.msg_iter.count));
+	EXPECT_EQ(self->sendmsg_hdr.msg_iter.count,
+		  homa_sendmsg(&self->hsk.inet.sk, &self->sendmsg_hdr,
+			       self->sendmsg_hdr.msg_iter.count));
 	EXPECT_EQ(1, homa_metrics_per_cpu()->server_responses_started);
 	EXPECT_EQ(200, homa_metrics_per_cpu()->server_response_bytes_started);
 }
