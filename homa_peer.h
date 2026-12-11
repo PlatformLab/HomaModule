@@ -33,7 +33,7 @@ struct homa_peertab {
 	struct rhashtable peer_ht;
 
 	/**
-	 * @route_ht:  Hash table that stores homa_peer_flow objects.
+	 * @route_ht:  Hash table that stores homa_route objects.
 	 * There can be multiple entries in this table for each peer.
 	 */
 	struct rhashtable route_ht;
@@ -61,19 +61,19 @@ struct homa_peertab {
 
 	/**
 	 * @gc_threshold: If @num_routes is less than this, don't bother
-	 * doing any peer garbage collection. Set externally via sysctl.
+	 * doing any route garbage collection. Set externally via sysctl.
 	 */
 	int gc_threshold;
 
 	/**
-	 * @net_max: If the number of peers for a homa_net exceeds this number,
-	 * work aggressively to reclaim peers for that homa_net. Set
+	 * @net_max: If the number of routes for a homa_net exceeds this
+	 * number, work aggressively to reclaim routes for that homa_net. Set
 	 * externally via sysctl.
 	 */
 	int net_max;
 
 	/**
-	 * @idle_secs_min: A peer will not be considered for garbage collection
+	 * @idle_secs_min: A route will not be considered for garbage collection
 	 * under any circumstances if it has been idle less than this many
 	 * seconds. Set externally via sysctl.
 	 */
@@ -86,9 +86,9 @@ struct homa_peertab {
 	int idle_jiffies_min;
 
 	/**
-	 * @idle_secs_max: A peer that has been idle for less than
+	 * @idle_secs_max: A route that has been idle for less than
 	 * this many seconds will not be considered for garbage collection
-	 * unless its homa_net has more than @net_threshold peers. Set
+	 * unless its homa_net has more than @net_max routes. Set
 	 * externally via sysctl.
 	 */
 	int idle_secs_max;

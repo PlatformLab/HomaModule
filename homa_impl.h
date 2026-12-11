@@ -539,7 +539,7 @@ struct homa_net {
 	u16 prev_default_port;
 
 	/**
-	 * @num_routes: The total number of struct homa_peers that exist
+	 * @num_routes: The total number of struct homa_routes that exist
 	 * for this namespace. Managed by homa_peer.c under the peertab lock.
 	 */
 	int num_routes;

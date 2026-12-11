@@ -58,28 +58,28 @@ const struct rhashtable_params route_ht_params = {
 #define OFFSET(field) ((void *)offsetof(struct homa_peertab, field))
 static struct ctl_table peer_ctl_table[] = {
 	{
-		.procname	= "peer_gc_threshold",
+		.procname	= "route_gc_threshold",
 		.data		= OFFSET(gc_threshold),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= homa_peer_dointvec
 	},
 	{
-		.procname	= "peer_idle_secs_min",
+		.procname	= "route_idle_secs_min",
 		.data		= OFFSET(idle_secs_min),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= homa_peer_dointvec
 	},
 	{
-		.procname	= "peer_idle_secs_max",
+		.procname	= "route_idle_secs_max",
 		.data		= OFFSET(idle_secs_max),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= homa_peer_dointvec
 	},
 	{
-		.procname	= "peer_net_max",
+		.procname	= "route_net_max",
 		.data		= OFFSET(net_max),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
