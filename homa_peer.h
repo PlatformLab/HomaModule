@@ -496,7 +496,7 @@ static inline int homa_route_xmit(struct sk_buff *skb, struct homa_sock *hsk,
  * @route:    Route to disconnect.
  */
 static inline void homa_peer_unlink(struct homa_route *route)
-	__must_hold(route->hnet->homa->peertab->lock)
+	__must_hold(route->key.hnet->homa->peertab->lock)
 {
 	struct homa_peertab *peertab;
 
