@@ -341,6 +341,27 @@ TEST_F(homa_peer, homa_route_alloc__kmalloc_error)
 	EXPECT_EQ(1, homa_metrics_per_cpu()->peer_kmalloc_errors);
 #endif /* See strip.py */
 }
+TEST_F(homa_peer, homa_route_alloc__secid)
+{
+	struct homa_route_key key;
+	struct homa_route *route;
+
+	/* First try: IPv4 destination. */
+	homa_route_key_init(&key, &self->hsk, self->server_ip);
+	key.secid = 77;
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_EQ(77, route->flow.u.ip4.flowi4_secid);
+	homa_route_free(&route->rcu_head);
+
+	/* Second try: IPv6 destination. */
+	homa_route_key_init(&key, &self->hsk, ip1111);
+	key.secid = 88;
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_EQ(88, route->flow.u.ip6.flowi6_secid);
+	homa_route_free(&route->rcu_head);
+}
 TEST_F(homa_peer, homa_route_alloc__set_saddr_from_socket)
 {
 	struct homa_route_key key;

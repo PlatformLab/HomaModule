@@ -345,7 +345,6 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 	route->key = *key;
 
 	/* Find a dst_entry to use for this route. */
-	route->flow.flowi_secid = key->secid;
 	if (ipv6_addr_v4mapped(&route->key.daddr)) {
 		struct rtable *rt;
 
@@ -355,6 +354,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 				   ipv6_to_ipv4(route->key.daddr),
 				   ipv6_to_ipv4(route->key.saddr), 0, 0,
 				   key->uid);
+		route->flow.u.ip4.flowi4_secid = key->secid;
 		rt = ip_route_output_flow(sock_net(&hsk->sock),
 					  &route->flow.u.ip4, &hsk->sock);
 		if (IS_ERR(rt)) {
@@ -373,6 +373,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 		route->flow.u.ip6.fl6_dport = 0;
 		route->flow.u.ip6.fl6_sport = 0;
 		route->flow.u.ip6.flowi6_uid = key->uid;
+		route->flow.u.ip6.flowi6_secid = key->secid;
 		dst = ip6_dst_lookup_flow(sock_net(&hsk->sock), &hsk->sock,
 						   &route->flow.u.ip6, NULL);
 		rcu_assign_pointer(route->dst, dst);
