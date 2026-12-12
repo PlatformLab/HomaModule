@@ -40,7 +40,7 @@ int homa_message_out_init(struct homa_rpc *rpc, int length)
 	if (rpc->msgout.unscheduled >= length)
 		rpc->msgout.unscheduled = length;
 	else
-	        /* If we can't send the entire message unscheduled, send only
+		/* If we can't send the entire message unscheduled, send only
 		 * a single packet unscheduled (reduces switch buffer usage at
 		 * the receiver when congested).
 		 */

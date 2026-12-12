@@ -7,7 +7,7 @@
 #include "homa_pool.h"
 
 /* This file contains functions that manage user-space buffer pools for
- * incoming messges.
+ * incoming messages.
  */
 
 /**
@@ -483,8 +483,7 @@ void homa_pool_wakeup_worker(struct work_struct *work)
 		homa_rpc_lock(rpc);
 		if (rpc->state != RPC_DEAD) {
 			tt_record3("Retrying buffer allocation for id %d, port %d, length %d",
-					rpc->id, rpc->hsk->port,
-					rpc->msgin.length);
+				   rpc->id, rpc->hsk->port, rpc->msgin.length);
 			homa_pool_alloc_msg(rpc);
 			if (rpc->msgin.num_bpages > 0)
 				homa_pool_wakeup_rpc(rpc);

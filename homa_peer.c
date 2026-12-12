@@ -373,7 +373,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 		route->flow.u.ip6.flowi6_uid = key->uid;
 		route->flow.u.ip6.flowi6_secid = key->secid;
 		dst = ip6_dst_lookup_flow(sock_net(&hsk->sock), &hsk->sock,
-						   &route->flow.u.ip6, NULL);
+					  &route->flow.u.ip6, NULL);
 		if (IS_ERR(dst)) {
 			err = PTR_ERR(dst);
 			goto error;
@@ -447,11 +447,11 @@ struct homa_route *homa_route_get(struct homa_sock *hsk,
 	if (route && refcount_inc_not_zero(&route->refs)) {
 		/* Make sure the route is still valid. */
 		if (dst_check(rcu_dereference_protected(route->dst, 1),
-							route->dst_cookie)) {
+			      route->dst_cookie)) {
 			/* jiffies advances every few ms; an unconditional
 			 * store here dirties the line ~1M times/s under load
 			 * for no extra freshness.
-			*/
+			 */
 			if (READ_ONCE(route->access_jiffies) != jiffies)
 				WRITE_ONCE(route->access_jiffies, jiffies);
 			rcu_read_unlock();

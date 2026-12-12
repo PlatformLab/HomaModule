@@ -39,7 +39,7 @@ int homa_tx_pool_init(struct homa *homa)
 	for_each_node(nid) {
 		struct homa_tx_pool *pool;
 
-		pool = kzalloc(sizeof(struct homa_tx_pool), GFP_KERNEL);
+		pool = kzalloc(sizeof(*pool), GFP_KERNEL);
 		if (!pool)
 			goto error;
 		spin_lock_init(&pool->mutex);
@@ -95,7 +95,8 @@ int homa_tx_pool_mem_nid(int core)
 	return first_node(node_states[N_MEMORY]);
 }
 #else /* __UNIT_TEST__ */
-int homa_tx_pool_mem_nid(int core) {
+int homa_tx_pool_mem_nid(int core)
+{
 	return cpu_to_node(core);
 }
 #endif /* __UNIT_TEST__ */

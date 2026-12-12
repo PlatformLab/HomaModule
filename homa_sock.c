@@ -455,7 +455,8 @@ void homa_sock_destroy(struct sock *sk)
 	while (!list_empty(&hsk->dead_rpcs)) {
 		if (!homa_rpc_reap(hsk)) {
 			if (homa_clock() > warn_time)
-				WARN_ONCE(true, "homa_sock_destroy: reap seems hung");
+				WARN_ONCE(true, "%s: reap seems hung",
+					  __func__);
 		}
 		cond_resched();
 	}

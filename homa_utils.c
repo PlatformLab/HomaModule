@@ -268,5 +268,3 @@ int next_int_from_string(char **p, int *value)
 		return 0;
 	}
 }
-
-

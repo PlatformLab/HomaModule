@@ -959,6 +959,7 @@ void homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	if (homa_is_client(rpc->id)) {
 		if (rpc->state == RPC_OUTGOING) {
 			int tx_end = homa_rpc_tx_end(rpc);
+			int p;
 
 			/* It appears that everything we've already transmitted
 			 * has been lost; retransmit it. See the comment
@@ -969,9 +970,10 @@ void homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 				   rpc->id, tt_addr(rpc->route->peer->addr),
 				   rpc->dport, tx_end);
 #ifndef __STRIP__ /* See strip.py */
-			rpc->msgout.retrans_priority = homa_unsched_priority(
-				rpc->hsk->homa, rpc->route->peer,
-				rpc->msgout.length);
+			p = homa_unsched_priority(rpc->hsk->homa,
+						  rpc->route->peer,
+						  rpc->msgout.length);
+			rpc->msgout.retrans_priority = p;
 #endif /* See strip.py */
 			homa_resend_data(rpc, 0, tx_end);
 			goto done;

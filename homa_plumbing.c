@@ -1715,8 +1715,10 @@ int homa_softirq(struct sk_buff *skb)
 		 */
 		if (unlikely(h->type == FREEZE)) {
 			if (!atomic_read(&tt_frozen)) {
-				homa_rpc_log_active_tt(homa_net(
-						dev_net(skb->dev))->homa, 0);
+				struct homa *homa;
+
+				homa = homa_net(dev_net(skb->dev))->homa;
+				homa_rpc_log_active_tt(homa, 0);
 				tt_record4("Freezing because of request on port %d from 0x%x:%d, id %d",
 					   ntohs(h->dport),
 					   tt_addr(skb_canonical_ipv6_saddr(skb)),
@@ -2071,8 +2073,8 @@ int homa_dointvec(const struct ctl_table *table, int write,
  *            or written.
  * Return: 0 for success, nonzero for error.
  */
- int homa_sysctl_priority_map(const struct ctl_table *table, int write,
-			      void *buffer, size_t *lenp, loff_t *ppos)
+int homa_sysctl_priority_map(const struct ctl_table *table, int write,
+			     void *buffer, size_t *lenp, loff_t *ppos)
 {
 	struct homa *homa = homa_net(current->nsproxy->net_ns)->homa;
 	int map[HOMA_MAX_PRIORITIES];
@@ -2259,8 +2261,8 @@ bool homa_make_header_avl(struct sk_buff *skb)
 	header_avl = skb->len - header_offset;
 	h = (struct homa_common_hdr *)skb_transport_header(skb);
 	if (unlikely(header_avl < sizeof(struct homa_common_hdr) ||
-	    h->type < DATA || h->type > MAX_OP ||
-	    header_avl < header_lengths[h->type - DATA])) {
+		     h->type < DATA || h->type > MAX_OP ||
+		     header_avl < header_lengths[h->type - DATA])) {
 		INC_METRIC(malformed_packets, 1);
 		return false;
 	}

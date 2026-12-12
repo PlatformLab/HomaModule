@@ -599,7 +599,7 @@ release:
 		if (rpc->msgout.frags != &rpc->msgout.frag)
 			kvfree(rpc->msgout.frags);
 		tt_record2("homa_rpc_reap finished reaping id %d, port %d",
-				rpc->id, rpc->hsk->port);
+			   rpc->id, rpc->hsk->port);
 #ifndef __STRIP__ /* See strip.py */
 		tx_left = rpc->msgout.length - rpc->msgout.next_xmit_offset;
 		if (homa_is_client(rpc->id)) {
@@ -615,7 +615,7 @@ release:
 			INC_METRIC(server_request_bytes_done,
 				   rpc->msgin.bytes_remaining);
 			INC_METRIC(server_requests_done,
-					rpc->msgin.bytes_remaining != 0);
+				   rpc->msgin.bytes_remaining != 0);
 			if (tx_left > 0) {
 				INC_METRIC(server_response_bytes_done, tx_left);
 				INC_METRIC(server_responses_done, 1);

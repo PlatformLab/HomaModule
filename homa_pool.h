@@ -215,7 +215,7 @@ static inline bool homa_pool_exists(struct homa_pool *pool)
 	 * it ensures that if the pool exists we'll see all of the initialized
 	 * values related to the pool.
 	 */
-	return smp_load_acquire(&pool->region) != NULL;
+	return smp_load_acquire(&pool->region);
 }
 
 /**

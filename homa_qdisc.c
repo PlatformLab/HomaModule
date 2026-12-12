@@ -534,6 +534,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	struct homa_qdisc_dev *qdev = q->qdev;
 	struct homa_qdisc_shared *qshared;
 	struct homa_data_hdr *h;
+	int max_backlog;
 	int offset = 0;
 	int pkt_len;
 
@@ -562,11 +563,11 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 			homa_qdisc_defer_tcp(q, skb);
 			return NET_XMIT_SUCCESS;
 		}
+		max_backlog = qshared->max_nic_est_backlog_cycles;
 		if (atomic_read(&qdev->total_nic_queue) <=
 		    qdev->max_nic_queue_bytes &&
 		    !homa_qdisc_any_deferred(qdev) &&
-		    homa_qdisc_update_link_idle(qdev, pkt_len,
-				qshared->max_nic_est_backlog_cycles))
+		    homa_qdisc_update_link_idle(qdev, pkt_len, max_backlog))
 			goto enqueue;
 		homa_qdisc_defer_tcp(q, skb);
 		return NET_XMIT_SUCCESS;
@@ -717,7 +718,7 @@ void homa_qdisc_defer_tcp(struct homa_qdisc *q, struct sk_buff *skb)
 	u64 now = homa_clock();
 
 	tt_record_tcp("homa_qdisc deferring TCP packet from 0x%x to 0x%x, data bytes %d, seq/ack %u",
-		skb, ip_hdr(skb)->saddr, ip_hdr(skb)->daddr);
+		      skb, ip_hdr(skb)->saddr, ip_hdr(skb)->daddr);
 
 	homa_qdisc_lock_qdev(qdev);
 	__skb_queue_tail(&q->deferred_tcp, skb);
@@ -1242,9 +1243,9 @@ int homa_qdisc_pacer(struct homa_qdisc_dev *qdev)
 		if (idle_time < now && qdev->unfinished) {
 			INC_METRIC(pacer_bubble_cycles, now - idle_time);
 			tt_record3("homa_qdisc_pacer bubble: %d cycles, homa_pending %d, tcp_pending %d",
-				now - idle_time,
-				rb_first_cached(&qdev->deferred_rpcs) != NULL,
-				!list_empty(&qdev->deferred_qdiscs));
+				   now - idle_time,
+				   rb_first_cached(&qdev->deferred_rpcs) !=
+				   NULL, !list_empty(&qdev->deferred_qdiscs));
 		}
 
 		/* Decide whether to transmit a Homa or TCP packet. If
