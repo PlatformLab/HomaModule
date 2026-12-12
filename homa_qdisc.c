@@ -1362,6 +1362,7 @@ void homa_qdisc_refresh_from_dql(struct homa_qdisc_dev *qdev)
  * homa_qdisc_dointvec() - This function is a wrapper around proc_dointvec. It
  * is invoked to read and write pacer-related sysctl values.
  * @table:    sysctl table describing value to be read or written.
+ * @write:    Nonzero if writing to the sysctl, zero if reading.
  * @buffer:   Address in kernel space of the input/output data.
  * @lenp:     Points to available space in buffer; must be modified to hold
  *            number of bytes actually read or written.
