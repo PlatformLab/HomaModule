@@ -384,8 +384,8 @@ int homa_pool_free_bufs(struct homa_pool *pool, int num_buffers, u32 *buffers)
 #ifndef __UPSTREAM__ /* See strip.py */
 	int freed_pages = 0;
 #endif /* See strip.py */
-	int i, result = 0;
 	bool locked = false;
+	int i, result = 0;
 
 	/* Note: a misbehaving application could free the same offset
 	 * multiple times, which could cause buffer space to be shared

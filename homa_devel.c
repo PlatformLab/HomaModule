@@ -665,8 +665,8 @@ void homa_check_list(struct list_head *list, int max_length)
  */
 void homa_rpc_log(struct homa_rpc *rpc)
 {
-	char *type = homa_is_client(rpc->id) ? "Client" : "Server";
 	char *peer = homa_print_ipv6_addr(&READ_ONCE(rpc->route)->peer->addr);
+	char *type = homa_is_client(rpc->id) ? "Client" : "Server";
 
 	if (rpc->state == RPC_INCOMING)
 		pr_notice("%s RPC INCOMING, id %llu, peer %s:%d, %d/%d bytes received, incoming %d\n",

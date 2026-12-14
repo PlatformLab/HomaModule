@@ -28,8 +28,8 @@
 int homa_message_out_init(struct homa_rpc *rpc, int length)
 	__must_hold(rpc->bucket->lock)
 {
-	struct dst_entry *dst;
 	int gso_bytes, max_segs;
+	struct dst_entry *dst;
 	int err = 0;
 	int mtu;
 

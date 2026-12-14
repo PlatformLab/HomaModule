@@ -344,9 +344,9 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 #else /* __UNIT_TEST__ */
 #define MAX_SKBS 20
 #endif /* __UNIT_TEST__ */
+	int n = 0;             /* Number of filled entries in skbs. */
 	struct sk_buff *skbs[MAX_SKBS];
 	int error = 0;
-	int n = 0;             /* Number of filled entries in skbs. */
 	int i;
 
 #ifndef __UPSTREAM__ /* See strip.py */
@@ -486,8 +486,8 @@ free_skbs:
  */
 void homa_dispatch_pkts(struct sk_buff *skb)
 {
-	const struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
 	struct homa_common_hdr *h = (struct homa_common_hdr *)skb->data;
+	const struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
 	u64 id = homa_local_id(h->sender_id);
 	int dport = ntohs(h->dport);
 	struct homa_rpc *rpc = NULL;
@@ -959,7 +959,7 @@ void homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	if (homa_is_client(rpc->id)) {
 		if (rpc->state == RPC_OUTGOING) {
 			int tx_end = homa_rpc_tx_end(rpc);
-			int p;
+			IF_NO_STRIP(int p);
 
 			/* It appears that everything we've already transmitted
 			 * has been lost; retransmit it. See the comment
