@@ -195,6 +195,7 @@ struct homa {
 	 */
 	int tx_page_pool_min_kb;
 
+#ifndef __STRIP__ /* See strip.py */
 	/**
 	 * @max_active_sched_tx: Maximum number of outgoing messages needing
 	 * grants that may transmit at once; others wait in @tx_inactive_rpcs.
@@ -222,8 +223,6 @@ struct homa {
 	 * become active, in SRPT order linked through tx_inactive_links.
 	 */
 	struct list_head tx_inactive_rpcs;
-
-#ifndef __STRIP__ /* See strip.py */
 	/**
 	 * @tx_activate_work: Used to make messages in @tx_inactive_rpcs active
 	 * (and start their transmission) once there is room for them.

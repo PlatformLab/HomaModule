@@ -30,9 +30,9 @@ int homa_init(struct homa *homa)
 
 	atomic64_set(&homa->next_outgoing_id, 2);
 	homa->link_mbps = 25000;
+#ifndef __STRIP__ /* See strip.py */
 	spin_lock_init(&homa->tx_lock);
 	INIT_LIST_HEAD(&homa->tx_inactive_rpcs);
-#ifndef __STRIP__ /* See strip.py */
 	INIT_WORK(&homa->tx_activate_work, homa_tx_activate_worker);
 	homa->qshared = homa_qdisc_shared_alloc();
 	if (IS_ERR(homa->qshared)) {
@@ -96,7 +96,7 @@ int homa_init(struct homa *homa)
 	homa->verbose = 0;
 #endif /* See strip.py */
 	homa->max_gso_size = 1000;
-	homa->max_active_sched_tx = 20;
+	IF_NO_STRIP(homa->max_active_sched_tx = 20);
 	homa->wmem_max = 100000000;
 #ifndef __STRIP__ /* See strip.py */
 	homa->max_gro_skbs = 20;
