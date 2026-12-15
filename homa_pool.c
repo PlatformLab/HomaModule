@@ -285,7 +285,7 @@ int homa_pool_alloc_msg(struct homa_rpc *rpc)
 			 */
 			if (atomic_read(&pool->refs[core->page])
 			    == 1) {
-				core->allocated = 0;
+				WRITE_ONCE(core->allocated, 0);
 				INC_METRIC(bpage_reuses, 1);
 			} else {
 				int index = core->page;
@@ -300,7 +300,7 @@ int homa_pool_alloc_msg(struct homa_rpc *rpc)
 					homa_pool_check_waiting(pool);
 					homa_pool_unlock(pool);
 				}
-				core->page = -1;
+				WRITE_ONCE(core->page, -1);
 			}
 		}
 		if (core->page < 0)
@@ -320,15 +320,15 @@ int homa_pool_alloc_msg(struct homa_rpc *rpc)
 	if (partial != 0) {
 		if (pages_needed > full_pages) {
 			/* Must update the core for the new private page. */
-			core->page = pages[full_pages];
-			core->allocated = 0;
+			WRITE_ONCE(core->page, pages[full_pages]);
+			WRITE_ONCE(core->allocated, 0);
 		}
 		atomic_inc(&pool->refs[core->page]);
 		rpc->msgin.bpage_offsets[rpc->msgin.num_bpages] =
 				((u32)core->page << HOMA_BPAGE_SHIFT) +
 				core->allocated;
 		rpc->msgin.num_bpages++;
-		core->allocated += partial;
+		WRITE_ONCE(core->allocated, core->allocated + partial);
 	}
 
 	tt_record4("Allocated %d bpage pointers on port %d for id %d, num_free now %d",
@@ -547,9 +547,8 @@ u64 homa_pool_avail_bytes(struct homa_pool *pool)
 		page = READ_ONCE(core->page);
 		if (page >= 0) {
 			if (atomic_read(&pool->refs[page]) > 1)
-				/* See comment above. */
 				avail += HOMA_BPAGE_SIZE -
-					 data_race(core->allocated);
+					 READ_ONCE(core->allocated);
 			else
 				avail += HOMA_BPAGE_SIZE;
 		}

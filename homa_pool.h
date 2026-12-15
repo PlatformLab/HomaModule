@@ -15,7 +15,9 @@
  * private bpage out of which that core allocates space for the partial
  * (final) bpages of messages. Note: we get exclusive access to the struct
  * for the current core by disabling BH (e.g., by acquiring a lock), which
- * prevents the thread from migrating to a different core.
+ * prevents the thread from migrating to a different core. Other cores
+ * may read the fields without synchronization so the owning core must use
+ * WRITE_ONCE to modify them.
  */
 struct homa_pool_core {
 	/**
