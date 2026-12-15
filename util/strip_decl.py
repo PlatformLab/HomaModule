@@ -29,7 +29,7 @@ import sys
 # "all" includes all symbols.
 symbols = [
     ['none'],
-    ['pool',
+    ['peer',
         'int      homa_xmit_control('
     ],
     ['rpc',
