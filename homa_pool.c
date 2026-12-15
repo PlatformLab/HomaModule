@@ -547,6 +547,7 @@ u64 homa_pool_avail_bytes(struct homa_pool *pool)
 		page = READ_ONCE(core->page);
 		if (page >= 0) {
 			if (atomic_read(&pool->refs[page]) > 1)
+				/* See comment above. */
 				avail += HOMA_BPAGE_SIZE -
 					 data_race(core->allocated);
 			else
