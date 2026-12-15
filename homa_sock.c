@@ -257,7 +257,7 @@ int homa_sock_init(struct homa_sock *hsk)
 	abort_count = 2;
 #else
 	abort_count = HOMA_NUM_DEFAULT_PORTS;
-#endif
+#endif /* __UNIT_TEST__ */
 	port = hnet->prev_default_port;
 	while (1) {
 		port++;
