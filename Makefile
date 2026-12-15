@@ -61,7 +61,8 @@ checkpatch:
 	$(LINUX_SRC_DIR)/scripts/checkpatch.pl --file --strict --codespell $(CHECK_SRCS)
 
 checkpatch-net-next:
-	$(LINUX_SRC_DIR)/scripts/checkpatch.pl --file --strict --codespell $(HOMA_TARGET)/*.[ch]
+	$(LINUX_SRC_DIR)/scripts/checkpatch.pl --file --strict \
+	--codespell $(HOMA_TARGET)/*.[ch] | util/remap.py
 
 # Copy stripped source files to a Linux source tree
 HOMA_TARGET ?= $(LINUX_SRC_DIR)/net/homa
