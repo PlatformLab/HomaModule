@@ -23,6 +23,9 @@
 int homa_init(struct homa *homa)
 {
 	int err;
+#ifdef __STRIP__ /* See strip.py */
+	u64 usecs;
+#endif /* See strip.py */
 
 	IF_NO_STRIP(int i);
 
@@ -106,7 +109,8 @@ int homa_init(struct homa *homa)
 #endif /* See strip.py */
 	homa->bpage_lease_usecs = 10000;
 #ifdef __STRIP__ /* See strip.py */
-	homa->bpage_lease_cycles = homa_usecs_to_cycles(homa->bpage_lease_usecs);
+	usecs = homa->bpage_lease_usecs;
+	homa->bpage_lease_cycles = homa_usecs_to_cycles(usecs);
 #endif /* See strip.py */
 #ifndef __STRIP__ /* See strip.py */
 	homa_incoming_sysctl_changed(homa);

@@ -1062,7 +1062,8 @@ int homa_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
 		return homa_ioc_release(sock, arg);
 	if (cmd == HOMAIOCINFO)
 		return homa_ioc_info(sock, arg);
-	homa_sock_set_msg(homa_sk(sock->sk), "ioctl opcode isn't supported by Homa");
+	homa_sock_set_msg(homa_sk(sock->sk),
+			  "ioctl opcode isn't supported by Homa");
 	return -EINVAL;
 }
 
@@ -1153,7 +1154,8 @@ int homa_setsockopt(struct sock *sk, int level, int optname,
 			hsk->is_server = false;
 		ret = 0;
 	} else {
-		homa_sock_set_msg(hsk, "setsockopt option not supported by Homa");
+		homa_sock_set_msg(hsk,
+				  "setsockopt option not supported by Homa");
 		ret = -ENOPROTOOPT;
 	}
 	return ret;
@@ -1210,7 +1212,8 @@ int homa_getsockopt(struct sock *sk, int level, int optname,
 		len = sizeof(is_server);
 		result = &is_server;
 	} else {
-		homa_sock_set_msg(hsk, "getsockopt option not supported by Homa");
+		homa_sock_set_msg(hsk,
+				  "getsockopt option not supported by Homa");
 		return -ENOPROTOOPT;
 	}
 
@@ -1493,7 +1496,8 @@ int homa_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int flags,
 	if (control.id != 0) {
 		rpc = homa_rpc_find_client(hsk, control.id); /* Locks RPC. */
 		if (!rpc) {
-			homa_sock_set_msg(hsk, "invalid RPC id passed to recvmsg");
+			homa_sock_set_msg(hsk,
+					  "invalid RPC id passed to recvmsg");
 			result = -EINVAL;
 			goto done;
 		}
@@ -1566,12 +1570,13 @@ int homa_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int flags,
 			*addr_len = sizeof(*in6);
 		} else {
 			struct sockaddr_in *in4 = msg->msg_name;
+			struct in6_addr *ip6;
 
 			memset(in4, 0, sizeof(*in4));
 			in4->sin_family = AF_INET;
 			in4->sin_port = htons(rpc->dport);
-			in4->sin_addr.s_addr =
-				ipv6_to_ipv4(rpc->route->peer->addr);
+			ip6 = &rpc->route->peer->addr;
+			in4->sin_addr.s_addr = ipv6_to_ipv4(*ip6);
 			*addr_len = sizeof(*in4);
 		}
 	}

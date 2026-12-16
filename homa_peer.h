@@ -136,7 +136,10 @@ struct homa_peer {
 		 */
 		struct in6_addr addr;
 
-		/** @ht_key: The hash table key for this peer in peertab->peer_ht. */
+		/**
+		 * @ht_key: The hash table key for this peer in
+		 * peertab->peer_ht.
+		 */
 		struct homa_peer_key ht_key;
 	};
 
@@ -520,6 +523,9 @@ static inline void homa_route_key_init(struct homa_route_key *key,
 				       const struct in6_addr *daddr)
 {
 	struct flowi_common flowic;
+#ifdef CONFIG_XFRM
+	struct xfrm_policy *p;
+#endif
 
 	memset(key, 0, sizeof(*key));
 	if (hsk->sock.sk_family == AF_INET)
@@ -529,7 +535,8 @@ static inline void homa_route_key_init(struct homa_route_key *key,
 	key->daddr = *daddr;
 	key->hnet = hsk->hnet;
 #ifdef CONFIG_XFRM
-	key->sk_policy_out = rcu_dereference(hsk->sock.sk_policy[XFRM_POLICY_OUT]);
+	p =  rcu_dereference(hsk->sock.sk_policy[XFRM_POLICY_OUT]);
+	key->sk_policy_out = p;
 #endif
 	key->uid = READ_ONCE(hsk->sock.sk_uid);
 	key->mark = READ_ONCE(hsk->sock.sk_mark);

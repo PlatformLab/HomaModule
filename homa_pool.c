@@ -69,7 +69,8 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	 * homa_recvmsg_args.
 	 */
 	if (region_size > 0x100000000ULL) {
-		homa_sock_set_msg(pool->hsk, "buffer pool cannot be larger than 4 GB");
+		homa_sock_set_msg(pool->hsk,
+				  "buffer pool cannot be larger than 4 GB");
 		return -EINVAL;
 	}
 
@@ -226,7 +227,8 @@ void homa_pool_enqueue(struct homa_pool *pool, struct homa_rpc *rpc)
 {
 	struct homa_rpc *other;
 
-	if (rpc->state == RPC_DEAD || WARN_ON_ONCE(!list_empty(&rpc->buf_links)))
+	if (rpc->state == RPC_DEAD ||
+	    WARN_ON_ONCE(!list_empty(&rpc->buf_links)))
 		return;
 
 	/* Find the first queued RPC that is longer than @rpc. If there is
@@ -289,12 +291,14 @@ int homa_pool_alloc_msg(struct homa_rpc *rpc)
 				INC_METRIC(bpage_reuses, 1);
 			} else {
 				int index = core->page;
+				atomic_t *ref;
 
 				/* Must check for a race where the other refs
 				 * got dropped just after we checked.
 				 */
 				UNIT_HOOK("rx_pool_race");
-				if (atomic_dec_if_positive(&pool->refs[index]) == 0) {
+				ref = &pool->refs[index];
+				if (atomic_dec_if_positive(ref) == 0) {
 					homa_pool_lock(pool);
 					homa_pool_push_free(pool, index);
 					homa_pool_check_waiting(pool);

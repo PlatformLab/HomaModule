@@ -142,9 +142,9 @@ check_err:
 		 * Second, check to see if in the meantime the interest
 		 * received a handoff. If so, ignore the interrupt. Must hold
 		 * the socket's recv_lock while checking, in order to eliminate
-		 * races with homa_rpc_handoff. Technically these are only needed
-		 * for shared interests, but it's harmless to do them for
-		 * private interests as well.
+		 * races with homa_rpc_handoff. Technically these are only
+		 * needed for shared interests, but it's harmless to do them
+		 * for private interests as well.
 		 */
 		homa_sock_recv_lock(hsk);
 		list_del_init(&interest->links);

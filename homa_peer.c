@@ -236,7 +236,8 @@ struct homa_peer *homa_peer_alloc(struct homa_sock *hsk,
 	peer = homa_sock_kzalloc(hsk, sizeof(*peer));
 	if (!peer) {
 		INC_METRIC(peer_kmalloc_errors, 1);
-		homa_sock_set_msg(hsk, "couldn't allocate memory for homa_peer");
+		homa_sock_set_msg(hsk,
+				  "couldn't allocate memory for homa_peer");
 		return (struct homa_peer *)ERR_PTR(-ENOMEM);
 	}
 	peer->ht_key.addr = *addr;
@@ -334,7 +335,8 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 	route = homa_sock_kzalloc(hsk, sizeof(*route));
 	if (!route) {
 		INC_METRIC(peer_kmalloc_errors, 1);
-		homa_sock_set_msg(hsk, "couldn't allocate memory for homa_route");
+		homa_sock_set_msg(hsk,
+				  "couldn't allocate memory for homa_route");
 		return ERR_PTR(-ENOMEM);
 	}
 	spin_lock_init(&route->lock);

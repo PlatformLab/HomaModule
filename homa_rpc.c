@@ -35,7 +35,8 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 
 	crpc = kzalloc(sizeof(*crpc), GFP_KERNEL_ACCOUNT);
 	if (unlikely(!crpc)) {
-		homa_sock_set_msg(hsk, "couldn't allocate memory for client RPC");
+		homa_sock_set_msg(hsk,
+				  "couldn't allocate memory for client RPC");
 		return ERR_PTR(-ENOMEM);
 	}
 
@@ -250,7 +251,9 @@ void homa_rpc_ack(struct homa_sock *hsk, struct homa_rpc *rpc,
 		if (rpc2) {
 			tt_record1("homa_rpc_acked freeing id %d", rpc2->id);
 			homa_rpc_end(rpc2);
-			homa_rpc_unlock(rpc2); /* Locked by homa_rpc_find_server. */
+
+			/* Locked by homa_rpc_find_server. */
+			homa_rpc_unlock(rpc2);
 		}
 		if (hsk2 != hsk)
 			sock_put(&hsk2->sock);
@@ -802,8 +805,11 @@ void homa_rpc_get_info(struct homa_rpc *rpc, struct homa_rpc_info *info)
 		info->peer.in6.sin6_addr = rpc->route->peer->addr;
 		info->peer.in6.sin6_port = htons(rpc->dport);
 	} else {
+		struct in6_addr *a;
+
 		info->peer.in6.sin6_family = AF_INET;
-		info->peer.in4.sin_addr.s_addr = ipv6_to_ipv4(rpc->route->peer->addr);
+		a = &rpc->route->peer->addr;
+		info->peer.in4.sin_addr.s_addr = ipv6_to_ipv4(*a);
 		info->peer.in4.sin_port = htons(rpc->dport);
 	}
 	info->completion_cookie = rpc->completion_cookie;
