@@ -480,7 +480,7 @@ struct homa_route *homa_route_get(struct homa_sock *hsk,
 	if (IS_ERR(peer)) {
 		spin_unlock_bh(&peertab->lock);
 		homa_route_free(&route->rcu_head);
-		route = ERR_PTR(PTR_ERR(peer));
+		route = ERR_CAST(peer);
 		return route;
 	}
 	route->peer = peer;
