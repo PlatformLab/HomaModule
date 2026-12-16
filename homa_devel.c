@@ -116,9 +116,9 @@ char *homa_print_ipv6_addr(const struct in6_addr *addr)
 		buffer[0] = '[';
 		strcat(buffer, "]");
 	}
-#else
+#else /* __UNIT_TEST__ */
 	snprintf(buffer, BUF_SIZE, "%pI6", addr);
-#endif
+#endif /* __UNIT_TEST__ */
 	return buffer;
 }
 
@@ -401,7 +401,7 @@ void homa_freeze_peers(void)
 
 #ifdef __UNIT_TEST__
 	return;
-#endif
+#endif /* __UNIT_TEST__ */
 
 	/* Find a socket to use (any socket for the namespace will do). */
 	hnet = homa_net(&init_net);
@@ -1172,7 +1172,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!rb_is_black(node)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree root is red");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree root is red");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1185,7 +1185,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 		FAIL("rpc id %llu (0x%px) in rbtree has bad magic 0x%x",
 			rpc->id, rpc, rpc->magic);
-#else
+#else /* __UNIT_TEST__ */
 		tt_record4("freezing because rpc id %d (0x%x%08x) in rbtree has bad magic 0x%x",
 			   rpc->id, tt_hi(rpc), tt_lo(rpc), rpc->magic);
 #endif /* __UNIT_TEST__ */
@@ -1202,7 +1202,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 			FAIL("inconsistent rbtree depths: %d and %d",
 			     max_depth, new_depth);
-#else
+#else /* __UNIT_TEST__ */
 			tt_record2("freezing because of inconsistent rbtree depths: %d and %d",
 				   max_depth, depth);
 #endif /* __UNIT_TEST__ */
@@ -1218,7 +1218,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 			FAIL("rbtree left child has bad parent, rpc id %llu",
 			     child_rpc->id);
-#else
+#else /* __UNIT_TEST__ */
 			tt_record1("freezing because rbtree left child has bad parent, rpc id %llu",
 				   child_rpc->id);
 #endif /* __UNIT_TEST__ */
@@ -1227,7 +1227,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!black && !rb_is_black(child)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree red parent has red left child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("rbtree red parent has red left child");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1235,7 +1235,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!homa_qdisc_precedes(child_rpc, rpc)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree contained out-of-order left child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree contained out-of-order left child");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1249,7 +1249,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 			FAIL("rbtree right child has bad parent, rpc id %llu",
 			     child_rpc->id);
-#else
+#else /* __UNIT_TEST__ */
 			tt_record1("freezing because rbtree right child has bad parent, rpc id %llu",
 				   child_rpc->id);
 #endif /* __UNIT_TEST__ */
@@ -1258,7 +1258,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!black && !rb_is_black(child)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree red parent has red right child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree red parent has red right child");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1267,7 +1267,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!homa_qdisc_precedes(rpc, child_rpc)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree contained out-of-order right child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree rbtree contained out-of-order right child");
 #endif /* __UNIT_TEST__ */
 			goto error;

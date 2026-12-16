@@ -77,9 +77,9 @@ void homa_metric_append(const char *name, u64 value, const char *format, ...)
 	if (!homa_mout.output) {
 #ifdef __UNIT_TEST__
 		homa_mout.capacity =  200;
-#else
+#else /* __UNIT_TEST__ */
 		homa_mout.capacity =  4096;
-#endif
+#endif /* __UNIT_TEST__ */
 		homa_mout.output =  kmalloc(homa_mout.capacity,
 					    GFP_KERNEL_ACCOUNT);
 		if (!homa_mout.output)

@@ -255,7 +255,7 @@ int homa_sock_init(struct homa_sock *hsk)
 	spin_lock_bh(&socktab->write_lock);
 #ifdef __UNIT_TEST__
 	abort_count = 2;
-#else
+#else /* __UNIT_TEST__ */
 	abort_count = HOMA_NUM_DEFAULT_PORTS;
 #endif /* __UNIT_TEST__ */
 	port = hnet->prev_default_port;

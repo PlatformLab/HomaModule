@@ -86,9 +86,9 @@ int homa_init(struct homa *homa)
 	 * this variable.
 	 */
 	homa->cutoff_version = 0;
-#else
+#else /* __UNIT_TEST__ */
 	homa->cutoff_version = 1;
-#endif
+#endif /* __UNIT_TEST__ */
 #endif /* See strip.py */
 	homa->resend_ticks = 5;
 	homa->resend_interval = 5;

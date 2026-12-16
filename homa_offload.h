@@ -91,9 +91,9 @@ static inline bool homa_softirq_pending(int cpu)
 #ifndef __UNIT_TEST__
 	return test_bit(NAPI_STATE_SCHED,
 			&per_cpu(softnet_data, cpu).backlog.state);
-#else
+#else /* __UNIT_TEST__ */
 	return mock_softirq_pending(cpu);
-#endif
+#endif /* __UNIT_TEST__ */
 }
 
 #endif /* _HOMA_OFFLOAD_H */

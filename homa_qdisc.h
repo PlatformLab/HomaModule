@@ -9,11 +9,11 @@
 #ifdef __UNIT_TEST__
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
-#endif /* __UNIT_TEST__*/
+#endif /* __UNIT_TEST__ */
 #include <net/sch_generic.h>
 #ifdef __UNIT_TEST__
 #pragma GCC diagnostic pop
-#endif /* __UNIT_TEST__*/
+#endif /* __UNIT_TEST__ */
 
 #include <linux/rbtree.h>
 #include <net/pkt_sched.h>

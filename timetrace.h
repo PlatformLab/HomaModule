@@ -52,9 +52,9 @@ struct tt_event {
 #define TT_BUF_SIZE BIT(TT_BUF_SIZE_EXP)
 #ifndef __UNIT_TEST__
 #define TT_BUF_MASK (TT_BUF_SIZE - 1)
-#else
+#else /* __UNIT_TEST__ */
 #define TT_BUF_MASK (tt_buffer_size - 1)
-#endif
+#endif /* __UNIT_TEST__ */
 extern int       tt_buffer_size;
 
 /* Represents a sequence of events, typically consisting of all those
