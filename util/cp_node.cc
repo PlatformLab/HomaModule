@@ -77,6 +77,7 @@ bool server_iovec = false;
 int inet_family = AF_INET;
 int server_core = -1;
 int buf_bpages = 1000;
+int service_usecs = 0;
 
 /* Node ids for client to send requests to. */
 std::vector<int> server_ids;
@@ -98,6 +99,21 @@ std::string node_name(int id)
 	if (!node_names.empty())
 		return node_names[id];
 	return "node" + std::to_string(id);
+}
+
+/**
+ * spin() - Busy-wait (keeping the CPU busy) for a given amount of time.
+ * @cycles:   How long to wait, in rdtsc cycles.
+ */
+void spin(uint64_t cycles)
+{
+	uint64_t end;
+
+	if (cycles == 0)
+		return;
+	end = rdtsc() + cycles;
+	while (rdtsc() < end)
+		;
 }
 
 /** @rand_gen: random number generator. */
@@ -366,8 +382,11 @@ void print_help(const char *name)
 	printf("    --port-threads    Number of server threads to service each port\n"
 		"                      (default: %d)\n",
 			port_threads);
-	printf("    --ports           Number of ports to listen on (default: %d)\n\n",
+	printf("    --ports           Number of ports to listen on (default: %d)\n",
 			server_ports);
+	printf("    --service         Spin for this many μsecs after receiving each request\n"
+		"                      before sending its response (default: %d)\n\n",
+			service_usecs);
 	printf("stop [options]        Stop existing client and/or server threads; each\n"
 		"                      option must be either 'clients' or 'servers'\n\n");
 	printf(" tt [options]         Manage time tracing:\n");
@@ -989,7 +1008,7 @@ std::vector<server_metrics *> metrics;
 class homa_server {
 public:
 	homa_server(int port, int id, int inet_family, int num_threads,
-			std::string& experiment);
+			int service_usecs, std::string& experiment);
 	~homa_server();
 	void server(int thread_id, server_metrics *metrics);
 
@@ -1004,6 +1023,12 @@ public:
 
 	/**  @experiment: name of the experiment this server is running. */
 	string experiment;
+
+	/**
+	 * @service_cycles: how long to spin after receiving each request
+	 * before sending its response, in rdtsc cycles.
+	 */
+	uint64_t service_cycles;
 
 	/**
 	 * @buf_region: mmapped region of memory in which receive buffers
@@ -1030,14 +1055,17 @@ std::vector<homa_server *> homa_servers;
  * @inet_family:  AF_INET or AF_INET6: determines whether we use IPv4 or IPv6.
  * @num_threads:  How many threads should collctively service requests on
  *                @port.
+ * @service_usecs: How long to spin after receiving each request before
+ *                sending its response, in μsecs.
  * @experiment:   Name of the experiment in which this server is participating.
  */
 homa_server::homa_server(int port, int id, int inet_family, int num_threads,
-		std::string& experiment)
+		int service_usecs, std::string& experiment)
 	: id(id)
         , fd(-1)
         , port(port)
 	, experiment(experiment)
+	, service_cycles(service_usecs*get_cycles_per_sec()/1e06)
         , buf_region(NULL)
         , buf_size(0)
         , threads()
@@ -1169,6 +1197,7 @@ void homa_server::server(int thread_id, server_metrics *metrics)
 			header->length = 100;
 		}
 		header->response = 1;
+		spin(service_cycles);
 
 		num_vecs = 0;
 		offset = 0;
@@ -1205,7 +1234,8 @@ void homa_server::server(int thread_id, server_metrics *metrics)
  */
 class tcp_server {
 public:
-	tcp_server(int port, int id, int num_threads, std::string& experiment);
+	tcp_server(int port, int id, int num_threads, int service_usecs,
+			std::string& experiment);
 	~tcp_server();
 	void accept(int epoll_fd);
 	void read(int fd, int pid);
@@ -1225,6 +1255,12 @@ public:
 
 	/**  @experiment: name of the experiment this server is running. */
 	string experiment;
+
+	/**
+	 * @service_cycles: how long to spin after receiving each request
+	 * before sending its response, in rdtsc cycles.
+	 */
+	uint64_t service_cycles;
 
 	/** @listen_fd: File descriptor for the listen socket. */
 	int listen_fd;
@@ -1269,13 +1305,16 @@ std::vector<tcp_server *> tcp_servers;
  * @id:           Unique identifier for this server.
  * @num_threads:  Number of threads to service this listening socket and
  *                all of the other sockets accepted from it.
+ * @service_usecs: How long to spin after receiving each request before
+ *                sending its response, in μsecs.
  * @experiment:   Name of the experiment in which this server is participating.
  */
-tcp_server::tcp_server(int port, int id, int num_threads,
+tcp_server::tcp_server(int port, int id, int num_threads, int service_usecs,
 		std::string& experiment)
 	: mutex(0)
 	, port(port)
         , id(id)
+	, service_cycles(service_usecs*get_cycles_per_sec()/1e06)
 	, listen_fd(-1)
 	, epoll_fd(-1)
         , epollet((num_threads > 0) ? EPOLLET : 0)
@@ -1558,6 +1597,7 @@ void tcp_server::read(int fd, int pid)
 			header->length = 100;
 		header->response = 1;
 		metrics->bytes_out += header->length;
+		spin(service_cycles);
 		if (!connections[fd]->send_message(header))
 			connections[fd]->set_epoll_events(epoll_fd,
 					EPOLLIN|EPOLLOUT|epollet);
@@ -3466,6 +3506,7 @@ int server_cmd(std::vector<string> &words)
 	server_core = -1;
 	server_ports = 1;
 	server_iovec = false;
+	service_usecs = 0;
 
 	for (unsigned i = 1; i < words.size(); i++) {
 		const char *option = words[i].c_str();
@@ -3511,6 +3552,16 @@ int server_cmd(std::vector<string> &words)
 			protocol_string = words[i+1];
 			protocol = protocol_string.c_str();
 			i++;
+		} else if (strcmp(option, "--service") == 0) {
+			if (!parse(words, i+1, &service_usecs, option,
+					"integer"))
+				return 0;
+			if (service_usecs < 0) {
+				printf("Bad value %d for --service: must not "
+						"be negative\n", service_usecs);
+				return 0;
+			}
+			i++;
 		} else {
 			printf("Unknown option '%s'\n", option);
 			return 0;
@@ -3528,7 +3579,7 @@ int server_cmd(std::vector<string> &words)
 		for (int i = 0; i < server_ports; i++) {
 			homa_server *server = new homa_server(first_port + i,
 					i, inet_family, port_threads,
-					experiment);
+					service_usecs, experiment);
 			homa_servers.push_back(server);
 		}
 	} else {
@@ -3536,7 +3587,8 @@ int server_cmd(std::vector<string> &words)
 			first_port = 5000;
 		for (int i = 0; i < server_ports; i++) {
 			tcp_server *server = new tcp_server(first_port + i,
-					i, port_threads, experiment);
+					i, port_threads, service_usecs,
+					experiment);
 			tcp_servers.push_back(server);
 		}
 	}
