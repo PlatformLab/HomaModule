@@ -457,12 +457,17 @@ elif options.config == 'tcp_nodes':
                 'no_qdisc': True
                 })
 elif options.config == 'tcp_qdisc':
-    # Basic test of TCP latency but don't do anything to change the qdisc
-    # (presumably this will leave homa_qdisc in place).
-    specs.append({'exp_name': 'tcp_qdisc',
-            'label': 'TCP',
+    # Basic test of TCP latency with and without homa_qdisc running.
+    specs.append({'exp_name': 'qdisc',
+            'label': 'TCP + homa_qdisc',
             'options': ['protocol', 'tcp'],
             'sysctl': ['.net.ipv4.tcp_congestion_control', 'cubic']
+    })
+    specs.append({'exp_name': 'no_qdisc',
+            'label': 'TCP native',
+            'options': ['protocol', 'tcp'],
+            'sysctl': ['.net.ipv4.tcp_congestion_control', 'cubic'],
+            'no_qdisc': True
     })
 elif options.config == 'time':
     # Vary the experiment running time
