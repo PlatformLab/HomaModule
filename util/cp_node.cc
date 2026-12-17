@@ -38,6 +38,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -79,6 +80,25 @@ int buf_bpages = 1000;
 
 /* Node ids for client to send requests to. */
 std::vector<int> server_ids;
+
+/* Host names for node ids, from the CP_NODES environment variable: entry
+ * N is the name for id N. Empty means CP_NODES isn't set, so id N refers
+ * to host nodeN.
+ */
+std::vector<std::string> node_names;
+
+/**
+ * node_name() - Return the host name for a node.
+ * @id:     Id of the node; must be less than node_names.size() if
+ *          node_names is nonempty.
+ * Return:  Host name for node @id.
+ */
+std::string node_name(int id)
+{
+	if (!node_names.empty())
+		return node_names[id];
+	return "node" + std::to_string(id);
+}
 
 /** @rand_gen: random number generator. */
 static std::mt19937 rand_gen(
@@ -267,7 +287,10 @@ void print_help(const char *name)
 		"If there are no command-line options, then cp_node enters a loop reading\n"
 		"lines from standard input and executing them as commands. The following\n"
 		"commands are supported, each followed by a list of options supported\n"
-		"by that command:\n\n"
+		"by that command.\n\n"
+		"Nodes are identified by integer ids. Id N refers to host nodeN unless\n"
+		"the environment variable CP_NODES is set; it then holds a space-separated\n"
+		"list of host names, where entry N (starting at 0) is the host for id N.\n\n"
 	        "client [options]      Start one or more client threads\n");
 	printf("    --buf-bpages      Number of bpages to allocate in the buffer poool for\n"
 		"                      incoming messages (default: %d)\n",
@@ -280,12 +303,12 @@ void print_help(const char *name)
 	printf("                      (defaults to <protocol>_<workload>)\n");
 	printf("    --first-port      Lowest port number to use for each server (default: \n");
 	printf("                      4000 for Homa, 5000 for TCP)\n");
-	printf("    --first-server    Id of first server node (default: 1, meaning node1)\n");
+	printf("    --first-server    Id of first server node (default: 1)\n");
 	printf("    --gbps            Target network utilization, including only message data,\n"
 		"                      Gbps; 0 means send continuously (default: %.1f)\n",
 			net_gbps);
 	printf("    --id              Id of this node; a value of I >= 0 means requests will\n"
-		"                      not be sent to nodeI (default: -1)\n");
+		"                      not be sent to node I (default: -1)\n");
         printf("    --ipv6            Use IPv6 instead of IPv4\n");
 	printf("    --no-trunc        For TCP, allow messages longer than Homa's limit\n");
 	printf("    --one-way         Make all response messages 100 B, instead of the same\n"\
@@ -1763,23 +1786,22 @@ client::client(int id, std::string& experiment)
 	freeze.clear();
 	first_id.clear();
 	for (int server_id: server_ids) {
-		char host[100];
+		std::string host = node_name(server_id);
 		struct addrinfo hints;
 		struct addrinfo *matching_addresses;
 		sockaddr_in_union *dest;
 
 		if (server_id == node_id)
 			continue;
-		snprintf(host, sizeof(host), "node%d", server_id);
 		memset(&hints, 0, sizeof(struct addrinfo));
 		hints.ai_family = inet_family;
 		hints.ai_socktype = SOCK_DGRAM;
-		int status = getaddrinfo(host, NULL, &hints,
+		int status = getaddrinfo(host.c_str(), NULL, &hints,
 				&matching_addresses);
 		if (status != 0) {
 			log(NORMAL, "FATAL: couldn't look up address "
 					"for %s: %s\n",
-					host, gai_strerror(status));
+					host.c_str(), gai_strerror(status));
 			fatal();
 		}
 		dest = reinterpret_cast<sockaddr_in_union *>
@@ -1833,14 +1855,14 @@ void client::check_completion(const char *protocol)
 	string server_info;
 	int incomplete = total_requests - total_responses;
 	for (size_t i = 0; i < requests.size(); i++) {
-		char buffer[100];
+		char buffer[300];
 		int diff = requests[i] - responses[i];
 		if (diff == 0)
 			continue;
 		if (!server_info.empty())
 			server_info.append(", ");
-		snprintf(buffer, sizeof(buffer), "node%d.%d: %d",
-				server_conns[i].server,
+		snprintf(buffer, sizeof(buffer), "%s.%d: %d",
+				node_name(server_conns[i].server).c_str(),
 				server_conns[i].server_port, diff);
 		server_info.append(buffer);
 	}
@@ -3200,6 +3222,24 @@ int client_cmd(std::vector<string> &words)
 			server_ids.push_back(first_server + i);
 	}
 
+	/* Make sure all node ids have entries in CP_NODES. */
+	if (!node_names.empty()) {
+		for (int id: server_ids) {
+			if ((id < 0) || (id >= (int) node_names.size())) {
+				printf("Server id %d has no entry in CP_NODES "
+						"(%lu names)\n", id,
+						node_names.size());
+				return 0;
+			}
+		}
+		if (node_id >= (int) node_names.size()) {
+			printf("Node id %d (--id) has no entry in CP_NODES "
+					"(%lu names)\n", node_id,
+					node_names.size());
+			return 0;
+		}
+	}
+
 	client_port_max = client_max/client_ports;
 	if (client_port_max < 1)
 		client_port_max = 1;
@@ -3722,6 +3762,15 @@ int main(int argc, char** argv)
 	if (sigaction(SIGSEGV, &action, NULL) != 0)
 		log(VERBOSE, "Couldn't set signal handler for SIGSEGV; "
 				"continuing anyway\n");
+
+	const char *cp_nodes = getenv("CP_NODES");
+	if (cp_nodes) {
+		std::istringstream names(cp_nodes);
+		std::string name;
+
+		while (names >> name)
+			node_names.push_back(name);
+	}
 
 	if ((argc >= 2) && (strcmp(argv[1], "--help") == 0)) {
 		print_help(argv[0]);

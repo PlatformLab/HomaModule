@@ -96,6 +96,8 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
      sysctl mechanism. For details, see the man page `homa.7`.
 
 ## Significant changes
+- December 2026: CP_NODES environment variable can now be used to specify
+  arbitrary node names for cp_node, cperf, and cp_bench.
 - December 2026: sendmsg API change: msg_controllen must now be
   sizeof(struct homa_sendmsg_args) (it used to be 0). sendmsg no longer
   overwrites the id field; instead, it stores the id of a new RPC at the

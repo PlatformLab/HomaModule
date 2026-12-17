@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -56,6 +57,11 @@ homa_prios = {}
 # have started a log file on that server. Values have no meaning. Used to
 # delete old log files the first time a server is started on the node
 log_nodes = {}
+
+# Host names for node ids, from the CP_NODES environment variable: entry N
+# is the name for id N. Empty means CP_NODES isn't set, so id N refers to
+# host nodeN.
+node_names = os.environ.get("CP_NODES", "").split()
 
 # Directory containing log files.
 log_dir = ''
@@ -330,7 +336,11 @@ def get_parser(description: str, usage: str,
 
     parser = argparse.ArgumentParser(description=description + ' The options '
             'below may include some that are not used by this particular '
-            'benchmark', usage=usage, add_help=False,
+            'benchmark. Nodes are identified by integer ids. Id N refers '
+            'to host nodeN unless the environment variable CP_NODES is set; '
+            'it then holds a space-separated list of host names, where entry '
+            'N (starting at 0) is the host for id N.', usage=usage,
+            add_help=False,
             conflict_handler='resolve')
     parser.add_argument('-b', '--gbps', type=float, dest='gbps',
             metavar='B', default=defaults['gbps'],
@@ -451,6 +461,19 @@ def get_parser(description: str, usage: str,
             + default_help('workload', '%s'))
     return parser
 
+def node_name(id: int) -> str:
+    """
+    Return the host name for a node. Raises an exception if node_names is
+    nonempty and has no entry for the node.
+    id:   Id of the node
+    """
+    if node_names:
+        if id < 0 or id >= len(node_names):
+            raise Exception("Node id %d has no entry in CP_NODES (%d names)"
+                    % (id, len(node_names)))
+        return node_names[id]
+    return "node%d" % (id)
+
 def choose_nodes(options: argparse.Namespace) -> None:
     """
     Select which nodes to use for clients and servers in the experiment.
@@ -499,12 +522,16 @@ def init(opts: argparse.Namespace) -> None:
 
     choose_nodes(options)
 
-    vlog("Homa configuration (node%d):" % (options.nodes[0]))
-    result = subprocess.run(['ssh', 'node%d' % (options.nodes[0]),
+    if node_names:
+        vlog("Node names from CP_NODES:")
+        for id, name in enumerate(node_names):
+            vlog("  %3d: %s" % (id, name))
+    vlog("Homa configuration (%s):" % (node_name(options.nodes[0])))
+    result = subprocess.run(['ssh', node_name(options.nodes[0]),
             'sysctl', '-a'], capture_output=True, encoding="iso8859-1")
     if (result.returncode != 0):
-        log("sysctl -a on node%d exited with status %d:" %
-                (options.nodes[0], result.returncode))
+        log("sysctl -a on %s exited with status %d:" %
+                (node_name(options.nodes[0]), result.returncode))
         log(result.stderr.rstrip())
     for line in result.stdout.splitlines():
         match = re.match('.*net.homa.([^ ]+) = (.*)', line)
@@ -547,8 +574,8 @@ def wait_output(string: str, nodes: list[int], cmd: str,
     start_time = time.time()
     while True:
         if time.time() > (start_time + time_limit):
-            raise Exception("timeout (%.1fs) exceeded for command '%s' on node%d"
-                    % (time_limit, cmd, bad_node))
+            raise Exception("timeout (%.1fs) exceeded for command '%s' on %s"
+                    % (time_limit, cmd, node_name(bad_node)))
         for id in nodes:
             data = active_nodes[id].stdout.read(1000)
             if data != None:
@@ -556,7 +583,8 @@ def wait_output(string: str, nodes: list[int], cmd: str,
                 if print_data.endswith(string):
                     print_data = print_data[:(len(data) - len(string))]
                 if print_data != "":
-                    log("extra output from node%d: '%s'" % (id, print_data))
+                    log("extra output from %s: '%s'" % (node_name(id),
+                            print_data))
                 outputs[id] += data
         bad_node = -1
         for id in nodes:
@@ -566,14 +594,14 @@ def wait_output(string: str, nodes: list[int], cmd: str,
         if bad_node < 0:
             return
         if (time.time() > (start_time + time_limit)) and not printed:
-            log("expected output from node%d not yet received "
+            log("expected output from %s not yet received "
             "after command '%s': expecting '%s', got '%s'"
-            % (bad_node, cmd, string, outputs[bad_node]))
+            % (node_name(bad_node), cmd, string, outputs[bad_node]))
             printed = True
         time.sleep(0.1)
-    raise Exception("bad output from node%d after command '%s': "
+    raise Exception("bad output from %s after command '%s': "
             "expected '%s', got '%s'"
-            % (bad_node, cmd, string, outputs[bad_node]))
+            % (node_name(bad_node), cmd, string, outputs[bad_node]))
 
 def start_nodes(ids: list[int], options: argparse.Namespace) -> None:
     """
@@ -588,9 +616,15 @@ def start_nodes(ids: list[int], options: argparse.Namespace) -> None:
     started = []
     for id in ids:
         if not id in active_nodes:
-            vlog("Starting cp_node on node%d" % (id))
+            vlog("Starting cp_node on %s" % (node_name(id)))
+            # ssh doesn't forward environment variables, so pass CP_NODES
+            # explicitly.
+            cmd = ["cp_node"]
+            if node_names:
+                cmd = ["env", shlex.quote("CP_NODES=" + " ".join(node_names)),
+                        "cp_node"]
             node = subprocess.Popen(["ssh", "-o", "StrictHostKeyChecking=no",
-                    "node%d" % (id), "cp_node"], universal_newlines=True,
+                    node_name(id)] + cmd, universal_newlines=True,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT)
             fl = fcntl.fcntl(node.stdin, fcntl.F_GETFL)
@@ -606,7 +640,7 @@ def start_nodes(ids: list[int], options: argparse.Namespace) -> None:
                 if not options.no_homa_prio:
                     f = open("%s/homa_prio-%d.log" % (log_dir,id), "w")
                     homa_prios[id] = subprocess.Popen(["ssh", "-o",
-                            "StrictHostKeyChecking=no", "node%d" % (id), "sudo",
+                            "StrictHostKeyChecking=no", node_name(id), "sudo",
                             "bin/homa_prio", "--interval", "500", "--unsched",
                             str(options.unsched), "--unsched-boost",
                             str(options.unsched_boost)], universal_newlines=True,
@@ -618,7 +652,7 @@ def start_nodes(ids: list[int], options: argparse.Namespace) -> None:
     for id in started:
         if not id in log_nodes:
             do_subprocess(["ssh", "-o", "StrictHostKeyChecking=no",
-                    "node%d" % id, "rm", "-f", "node.log"])
+                    node_name(id), "rm", "-f", "node.log"])
             log_nodes[id] = 1
         active_nodes[id].stdin.write(command + "\n")
         active_nodes[id].stdin.flush()
@@ -631,22 +665,22 @@ def stop_nodes() -> None:
     global active_nodes, homa_prios
     for id, popen in homa_prios.items():
         do_subprocess(["ssh", "-o", "StrictHostKeyChecking=no",
-                "node%d" % id, "sudo", "pkill", "homa_prio"])
+                node_name(id), "sudo", "pkill", "homa_prio"])
         try:
             popen.wait(5.0)
         except subprocess.TimeoutExpired:
-            log("Timeout killing homa_prio on node%d" % (id))
+            log("Timeout killing homa_prio on %s" % (node_name(id)))
     homa_prios = {}
     for id, node in active_nodes.items():
         node.stdin.write("exit\n")
         try:
             node.stdin.flush()
         except BrokenPipeError:
-            log("Broken pipe to node%d" % (id))
+            log("Broken pipe to %s" % (node_name(id)))
     for node in active_nodes.values():
         node.wait(5.0)
     for id in active_nodes:
-        do_subprocess(["rsync", "-rtvq", "node%d:node.log" % (id),
+        do_subprocess(["rsync", "-rtvq", "%s:node.log" % (node_name(id)),
                 "%s/node%d.log" % (log_dir, id)])
     active_nodes.clear()
 
@@ -668,12 +702,12 @@ def do_cmd(command: str, ids: list[int], ids2: list[int] = []) -> None:
         if id not in ids:
             nodes.append(id)
     for id in nodes:
-        vlog("Command for node%d: %s" % (id, command))
+        vlog("Command for %s: %s" % (node_name(id), command))
         active_nodes[id].stdin.write(command + "\n")
         try:
             active_nodes[id].stdin.flush()
         except BrokenPipeError:
-            log("Broken pipe to node%d" % (id))
+            log("Broken pipe to %s" % (node_name(id)))
     wait_output("% ", nodes, command)
 
 def do_ssh(command: str, nodes: list[int]) -> None:
@@ -686,7 +720,7 @@ def do_ssh(command: str, nodes: list[int]) -> None:
     """
     vlog("ssh command on nodes %s: %s" % (str(nodes), " ".join(command)))
     for id in nodes:
-        do_subprocess(["ssh", "node%d" % id] + command)
+        do_subprocess(["ssh", node_name(id)] + command)
 
 def get_sysctl_parameter(name: str, node: int) -> str:
     """
@@ -696,7 +730,7 @@ def get_sysctl_parameter(name: str, node: int) -> str:
     name:      name of the desired configuration parameter
     node:      node number on which the value should be retrieved
     """
-    output = do_subprocess(["ssh", "node%d" % node, "sysctl", name])
+    output = do_subprocess(["ssh", node_name(node), "sysctl", name])
     match = re.match('.*= (.*)', output)
     if not match:
          raise Exception("Couldn't parse sysctl output: %s" % output)
@@ -719,7 +753,7 @@ def set_sysctl_parameter(name: str, value: Any, nodes: list[int]) -> None:
     vlog("Setting Homa parameter %s to %s on nodes %s" % (name, value,
             str(nodes)))
     for id in nodes:
-        do_subprocess(["ssh", "node%d" % id, "sudo", "sysctl",
+        do_subprocess(["ssh", node_name(id), "sudo", "sysctl",
                 "%s=%s" % (name, value)])
 
 def get_baseline_rtt() -> None:
@@ -884,9 +918,9 @@ def run_experiments(*args: argparse.Namespace) -> None:
             try:
                 active_nodes[id].stdin.flush()
             except BrokenPipeError:
-                log("Broken pipe to node%d while starting %s client" % (id,
-                        exp.protocol))
-            vlog("Command for node%d: %s" % (id, command))
+                log("Broken pipe to %s while starting %s client" % (
+                        node_name(id), exp.protocol))
+            vlog("Command for %s: %s" % (node_name(id), command))
         wait_output("% ", exp.clients, command, 40.0)
     if homa_clients:
         # Wait a bit so that homa_prio can set priorities appropriately
@@ -911,7 +945,7 @@ def run_experiments(*args: argparse.Namespace) -> None:
 
     # Collect results
     if homa_nodes and exp.tt_freeze and not options.stripped:
-        log("Freezing timetraces via node%d" % all_nodes[0])
+        log("Freezing timetraces via %s" % (node_name(all_nodes[0])))
         set_sysctl_parameter(".net.homa.action", "7", all_nodes[0:1])
     do_cmd("log Ending measurements", all_nodes)
     log("Retrieving data")
@@ -925,7 +959,7 @@ def run_experiments(*args: argparse.Namespace) -> None:
             for id in homa_nodes:
                 f = open("%s/%s-%d.metrics" % (exp.log_dir, metrics_name, id),
                         'w')
-                subprocess.run(["ssh", "node%d" % (id), "sudo bin/metrics.py"],
+                subprocess.run(["ssh", node_name(id), "sudo bin/metrics.py"],
                         stdout=f)
                 f.close()
             shutil.copyfile("%s/%s-%d.metrics" %
@@ -940,20 +974,21 @@ def run_experiments(*args: argparse.Namespace) -> None:
     do_cmd("stop clients", all_nodes)
     for exp in args:
         for id in exp.clients:
-            do_subprocess(["rsync", "-rtvq", "node%d:%s.rtts" % (id, exp.name),
+            do_subprocess(["rsync", "-rtvq", "%s:%s.rtts" % (node_name(id),
+                    exp.name),
                     "%s/%s-%d.rtts" % (exp.log_dir, exp.name, id)])
 
-def scan_log(file: str, node:str , experiments) -> None:
+def scan_log(file: str, node: int, experiments) -> None:
     """
     Read a log file and extract various useful information, such as fatal
     error messages or interesting statistics.
 
     file:         Name of the log file to read
-    node:         Name of the node that generated the log, such as "node1".
+    node:         Id of the node that generated the log
     experiments:  Info from the given log file is added to this structure
                   * At the top level it is a dictionary indexed by experiment
                     name, where
-                  * Each value is dictionary indexed by node name, where
+                  * Each value is dictionary indexed by node id, where
                   * Each value is a dictionary with keys such as client_kops,
                     client_gbps, client_latency, server_kops, or server_Mbps,
                     each of which is
@@ -1041,7 +1076,7 @@ def scan_log(file: str, node:str , experiments) -> None:
                     node_data["backups"].append(float(match.group(2))/total)
                 continue
     if not exited:
-        log("%s appears to have crashed (didn't exit)" % (node))
+        log("node %d appears to have crashed (didn't exit)" % (node))
     if timeouts > 1:
         log("%s: %d additional Homa RPC timeouts" % (file, timeouts-1))
 
@@ -1057,7 +1092,7 @@ def scan_logs() -> None:
     experiments = defaultdict(lambda : defaultdict(dict))
 
     for file in sorted(glob.glob(log_dir + "/node*.log")):
-        node = re.match(r'.*/(node[0-9]+)\.log', file).group(1)
+        node = int(re.match(r'.*/node([0-9]+)\.log', file).group(1))
         scan_log(file, node, experiments)
 
     for name, exp in experiments.items():
@@ -1077,7 +1112,7 @@ def scan_logs() -> None:
                     continue
                 gbps = exp[node][gbps_key]
                 avg = sum(gbps)/len(gbps)
-                vlog("%s: %.2f Gbps (%s)" % (node, avg,
+                vlog("node %d: %.2f Gbps (%s)" % (node, avg,
                     ", ".join(map(lambda x: "%.1f" % (x), gbps))))
                 averages.append(avg)
                 nodes["all"][node] = 1
@@ -1094,7 +1129,7 @@ def scan_logs() -> None:
                     continue
                 kops = exp[node][kops_key]
                 avg = sum(kops)/len(kops)
-                vlog("%s: %.1f Kops/sec (%s)" % (node, avg,
+                vlog("node %d: %.1f Kops/sec (%s)" % (node, avg,
                     ", ".join(map(lambda x: "%.1f" % (x), kops))))
                 averages.append(avg)
                 nodes["all"][node] = 1
@@ -1127,7 +1162,7 @@ def scan_logs() -> None:
         for node in sorted(exp.keys()):
             if "outstanding_rpcs" in exp[node]:
                 counts = exp[node]["outstanding_rpcs"]
-                log("Outstanding RPCs for %s: %s" % (node,
+                log("Outstanding RPCs for %s: %s" % (node_name(node),
                         ", ".join(map(lambda x: "%d" % (x), counts))))
                 break
 
@@ -1135,7 +1170,7 @@ def scan_logs() -> None:
         for node in sorted(exp.keys()):
             if "backups" in exp[node]:
                 fracs = exp[node]["backups"]
-                vlog("Backed-up RPCs for %s: %s" % (node,
+                vlog("Backed-up RPCs for node %d: %s" % (node,
                         ", ".join(map(lambda x: "%.1f%%" % (100.0*x), fracs))))
                 backups.extend(fracs)
         if len(backups) > 0:
