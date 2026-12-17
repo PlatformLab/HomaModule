@@ -148,6 +148,13 @@ TEST_F(homa_plumbing, homa_load__error_in_tt_init)
 	EXPECT_EQ(-1, result);
 }
 #endif /* See strip.py */
+TEST_F(homa_plumbing, homa_load__error_in_register_pernet_subsys)
+{
+	homa_destroy(&self->homa);
+
+	mock_register_pernet_errors = 1;
+	EXPECT_EQ(EINVAL, -homa_load());
+}
 TEST_F(homa_plumbing, homa_load__error_in_inet6_register_protosw)
 {
 	homa_destroy(&self->homa);
@@ -202,20 +209,6 @@ TEST_F(homa_plumbing, homa_load__destroy_after_unregister)
 	if (destroy)
 		EXPECT_NOSUBSTR("homa_destroy",
 				destroy + strlen("homa_destroy"));
-}
-TEST_F(homa_plumbing, homa_load__udp_init_fails)
-{
-	homa_destroy(&self->homa);
-
-	/* Namespace initialization fails when creating the IPv6 tunnel
-	 * socket; the IPv4 socket must be released.
-	 */
-	mock_pernet_init = 1;
-	mock_udp_create_errors = 2;
-	mock_log_udp = 1;
-	unit_log_clear();
-	EXPECT_EQ(EADDRINUSE, -homa_load());
-	EXPECT_SUBSTR("udp_tunnel_sock_release ipv4", unit_log_get());
 }
 
 TEST_F(homa_plumbing, homa_net_exit__free_route)
@@ -1492,25 +1485,6 @@ TEST_F(homa_plumbing, homa_softirq__basics)
 	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.active_rpcs));
 }
-TEST_F(homa_plumbing, homa_softirq__packets_from_gro)
-{
-	struct sk_buff *skb, *skb2;
-
-	/* GRO leaves the IP header at the front of the packets in the
-	 * frag_list.
-	 */
-	self->data.msg_length = htonl(2800);
-	skb = mock_skb_alloc(self->client_ip, self->server_ip,
-			     &self->data.common, 1400, 0);
-	self->data.offset = htonl(1400);
-	skb2 = unit_gro_skb(self->client_ip, self->server_ip,
-			    &self->data.common, 1400);
-	skb_shinfo(skb)->frag_list = skb2;
-	skb2->next = NULL;
-	unit_log_clear();
-	homa_softirq(self->tunnel_sk, skb);
-	EXPECT_SUBSTR("homa_softirq id 1235, offsets 0 1400", unit_log_get());
-}
 TEST_F(homa_plumbing, homa_softirq__cant_pull_header)
 {
 	struct sk_buff *skb;
@@ -1528,6 +1502,23 @@ TEST_F(homa_plumbing, homa_softirq__packet_too_short)
 
 	h.common.type = ACK;
 	skb = mock_skb_alloc(self->client_ip, self->server_ip, &h.common, 0, 0);
+	skb->len -= 1;
+	homa_softirq(self->tunnel_sk, skb);
+	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
+#ifndef __STRIP__ /* See strip.py */
+	EXPECT_EQ(1, homa_metrics_per_cpu()->short_packets);
+#endif /* See strip.py */
+}
+TEST_F(homa_plumbing, homa_softirq__packet_too_short_with_ip_header)
+{
+	struct sk_buff *skb;
+	struct homa_ack_hdr h;
+
+	/* GRO leaves the IP header at the front of the packets in a
+	 * frag_list; the length must be measured from the Homa header.
+	 */
+	h.common.type = ACK;
+	skb = unit_gro_skb(self->client_ip, self->server_ip, &h.common, 0);
 	skb->len -= 1;
 	homa_softirq(self->tunnel_sk, skb);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.active_rpcs));
@@ -1561,13 +1552,13 @@ TEST_F(homa_plumbing, homa_softirq__process_short_messages_first)
 	skb2 = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 300, 0);
 	self->data.common.sender_id = cpu_to_be64(200);
-	self->data.msg_length = htonl(1600);
 	self->data.offset = htonl(1400);
+	self->data.msg_length = htonl(1600);
 	skb3 = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 200, 0);
 	self->data.common.sender_id = cpu_to_be64(5000);
-	self->data.msg_length = htonl(5000);
 	self->data.offset = 0;
+	self->data.msg_length = htonl(5000);
 	skb4 = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
 	skb_shinfo(skb)->frag_list = skb2;

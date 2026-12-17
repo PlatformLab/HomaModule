@@ -794,7 +794,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 			} else {
 				struct homa_data_hdr *h;
 
-				h = (struct homa_data_hdr *)homa_header(skb);
+				h = homa_header(skb);
 				tt_record3("RPC id %d has %d bpages allocated, first uncopied offset %d",
 					rpc->id, rpc->msgin.num_bpages,
 					ntohl(h->offset));

@@ -53,9 +53,6 @@ TypeToDo = Any
 # handoff:           Last time when RPC was handed off to waiting thread
 # id:                RPC's identifier
 # in_length:         Size of the incoming message, in bytes, or None if unknown
-# ip_xmits:          Dictionary mapping from offset to ip_*xmit time for
-#                    that offset. Only contains entries for offsets where
-#                    the ip_xmit record has been seen but not send_data
 # nic_data_pkts:     List of packets handed off to the NIC for this RPC, sorted
 #                    in order of 'nic'
 # node:              'node' field from the trace file where this RPC appeared
@@ -85,7 +82,7 @@ TypeToDo = Any
 #                    'xmit'.
 # send_grant_pkts:   List of all outgoing grant packets
 # start_msg_xmit:    List of times when START_MSG packets for this RPC's
-#                    outgoing message were passed to ip*xmit
+#                    outgoing message were passed to udp_xmit
 # start_msg_nic:     List of times when START_MSG packets for this RPC's
 #                    outgoing message were queued in the NIC
 # start_msg_free:    List of times when START_MSG packets for this RPC's
@@ -98,6 +95,9 @@ TypeToDo = Any
 #                    partially transmitted. Starts when homa_sendmsg is called,
 #                    ends when last data packet is transmitted by the NIC.
 #                    Missing if tx isn't live during the trace.
+# udp_xmits:         Dictionary mapping from offset to udp_xmit time for
+#                    that offset. Only contains entries for offsets where
+#                    the udp_xmit record has been seen but not send_data
 # unsched:           # of bytes of unscheduled data in the incoming message
 # end:               Time when the RPC was passed to homa_rpc_end
 #
@@ -123,7 +123,7 @@ class RpcDict(dict):
             'softirq_grant_pkts': [],
             'send_data_pkts': [],
             'send_grant_pkts': [],
-            'ip_xmits': {},
+            'udp_xmits': {},
             'resend_rx': [],
             'resend_tx': [],
             'retransmits': {},
@@ -168,7 +168,7 @@ ip_to_node = {}
 # value is a dictionary containing the following fields (some may not
 # be present, depending on which events were present in the traces):
 # type:         Packet type: always 'data'
-# xmit:         Time when ip*xmit was invoked
+# xmit:         Time when udp_xmit was invoked
 # qdisc_defer:  If the packet was deferred by homa_qdisc, gives the
 #               time when the deferral decision was made. This field
 #               exists only for packets that were deferred.
@@ -200,7 +200,7 @@ ip_to_node = {}
 # priority:     Priority at which packet was transmitted
 # tx_node:      Name of node from which the packet was transmitted or empty
 #               string if unknown (always valid if xmit is present)
-# tx_core:      Core on which ip*xmit was invoked
+# tx_core:      Core on which udp_xmit was invoked
 # tx_qid:       NIC channel on which packet was transmitted
 # tx_queue:     Hex address of queue corresponding to tx_qid, if known
 # rx_node:      Name of node on which packet was received or empty string
@@ -234,7 +234,7 @@ recv_offsets = {}
 # the first byte of the packet. Each value is a dictionary containing
 # the following fields:
 # type:         Packet type: always 'grant'
-# xmit:         Time when ip*xmit was invoked
+# xmit:         Time when udp_xmit was invoked
 # nic:          Time when the the packet was handed off to the NIC
 # gro:          Time when GRO received (the first bytes of) the packet
 # gro_core:     Core on which homa_gro_receive was invoked
@@ -277,10 +277,10 @@ grants = GrantDict()
 #               list of all the other segments deriving from the same
 #               TSO packet.
 # total_length: Total length of the packet, including IP and TCP headers
-# xmit:         Time when ip*xmit was invoked for the packet
+# xmit:         Time when udp_xmit was invoked for the packet
 # xmit2:        qdisc_xmit if it exists, otherwise xmit: a time when Homa
 #               has decided to transmit the packet (after any Homa queuing)
-# tx_core:      Core on which ip*xmit was invoked for the packet
+# tx_core:      Core on which udp_xmit was invoked for the packet
 # qdisc_xmit:   Time when homa_qdisc requeued a packet that was deferred
 #               because of NIC queue length (only present for deferred
 #               packets)
@@ -339,9 +339,9 @@ tcp_rpcs = {}
 # tx_live_resp:   Number of outgoing response messages with unsent data as
 #                 of the end of the interval
 # tx_starts:      Number of new outgoing messages that started in the interval
-# tx_pkts:        Number of data packets passed to ip*xmit during the interval
+# tx_pkts:        Number of data packets passed to udp_xmit during the interval
 #                 (or requeued by homa_qdisc after deferral)
-# tx_bytes:       Number of bytes of data passed to ip*xmit during the interval
+# tx_bytes:       Number of bytes of data passed to udp_xmit during the interval
 #                 (or requeued by homa_qdisc after deferral)
 # tx_nic_pkts:    Number of data packets passed to the NIC during the interval
 # tx_nic_bytes:   Number of bytes of data passed to the NIC during the interval
@@ -359,12 +359,12 @@ tcp_rpcs = {}
 #                 destination but their packet buffers haven't been returned
 #                 from the NIC via the completion queue, as of the end of
 #                 the interval
-# tx_qdisc:       Bytes of data that have been passed to ip*xmit but not
+# tx_qdisc:       Bytes of data that have been passed to udp_xmit but not
 #                 yet passed to the NIC, as of the end of the interval (large
 #                 numbers probably due to qdisc)
 # tx_q:           Estimate of the number of unsent bytes in the NIC (based
 #                 on when packets passed to the NIC if available, otherwise
-#                 when passed to ip*xmit)
+#                 when passed to udp_xmit)
 # tx_gro_bytes    Bytes of data from this node received by GRO on other nodes
 #                 during the interval
 # tx_free_bytes:  Bytes of data freed after NIC notified tx completion
@@ -378,7 +378,7 @@ tcp_rpcs = {}
 # tx_min_gro_free:Smallest value of pkt['gro'] - pkt['free_tx_skb'] for any
 #                 segment of a packet passed to NIC in this interval (None if
 #                 no packets freed)
-# tx_grant_xmit:  Bytes of grant that have been passsed to ip*xmit but not yet
+# tx_grant_xmit:  Bytes of grant that have been passsed to udp_xmit but not yet
 #                 received by GRO, as of the end of the interval
 # tx_grant_gro:   Bytes of grant that have been received by GRO but not SoftIRQ,
 #                 as of the end of the interval
@@ -396,17 +396,17 @@ tcp_rpcs = {}
 # rx_grantable:   Number of incoming RPCs that have not been fully granted
 # rx_granted:     Bytes of grant that have been transmitted, but for which
 #                 corresponding data has not been transmitted
-# rx_data_xmit:   Number of bytes of data that have been passed to ip*xmit by
+# rx_data_xmit:   Number of bytes of data that have been passed to udp_xmit by
 #                 the sender but not yet received by GRO, as of the end of
 #                 the interval
-# rx_data_qdisc:  Number of bytes of data that have been passed to ip*xmit
+# rx_data_qdisc:  Number of bytes of data that have been passed to udp_xmit
 #                 by the sender but haven't actually been handed off to
 #                 the NIC (they are queued in qdisc).
 # rx_overdue:     Number of bytes of data that were transmitted by the NIC
 #                 at least 100 us ago but haven't yet been seen by GRO
 # rx_data_gro:    Number of bytes of data that have been received by GRO
 #                 but not SoftIRQ, as of the end of the interval
-# rx_new_grants:  Number of bytes of additional grants passed to ip*xmit
+# rx_new_grants:  Number of bytes of additional grants passed to udp_xmit
 #                 during the interval
 #
 # The following fields are present only if the buffers analyzer is used.
@@ -1088,8 +1088,8 @@ def pkt_state(pkt: dict[str, Any], t: float) -> str:
         t:          Time of interest
 
         The result will be one of the following strings:
-        None:       The packet has not yet been passed to ip*xmit
-        queued:     The packet has been passed to ip*xmit but has been
+        None:       The packet has not yet been passed to udp_xmit
+        queued:     The packet has been passed to udp_xmit but has been
                     deferred by homa_qdisc
         stack:      The packet is somewhere in the networking stack; it
                     has not yet been passed to the NIC and is not currently
@@ -1260,7 +1260,7 @@ def print_pkts(pkts: list[dict[str, Any]], header: bool = True,
                 'frame; for other segments\n')
         buf.write(prefix + '            it is the size of the received packet. '
                 'for grants this is "Grant"\n')
-        buf.write(prefix + 'Xmit:       Time when packet was passed to ip*xmit\n')
+        buf.write(prefix + 'Xmit:       Time when packet was passed to udp_xmit\n')
         buf.write(prefix + 'Qdisc:      Time when homa_qdisc requeued packet '
                 'after deferral, if any\n')
         buf.write(prefix + 'Qid:        Transmit queue on which packet was sent\n')
@@ -2040,17 +2040,17 @@ class Dispatcher:
                 'priority ([0-9]+), increment ([-0-9]+)'
     })
 
-    def __ip_xmit(self, trace: dict[str, Any], time: float, core: int,
+    def __udp_xmit(self, trace: dict[str, Any], time: float, core: int,
             match: re.Match, interests: list[TypeToDo]) -> None:
         peer = match.group(1)
         id = int(match.group(2))
         offset = int(match.group(3))
         length = int(match.group(4))
         for interest in interests:
-            interest.tt_ip_xmit(trace, time, core, peer, id, offset, length)
+            interest.tt_udp_xmit(trace, time, core, peer, id, offset, length)
 
     patterns.append({
-        'name': 'ip_xmit',
+        'name': 'udp_xmit',
         'regexp': 'calling homa_udp_xmit: peer ([^,]+), id ([0-9]+), '
                   'offset ([0-9]+), length ([0-9]+)'
     })
@@ -4095,14 +4095,15 @@ class AnalyzeDelay:
         print('----------------')
         print('Delays in the transmission and processing of data and grant packets')
         print('(all times in usecs):')
-        print('Xmit:     Time from ip*xmit call until driver queued packet for NIC')
+        print('Xmit:     Time from udp_xmit call until driver queued packet for NIC')
         print('          (for grants, includes time in homa_send_grants and')
         print('          homa_xmit_control)')
         print('Net:      Time from when NIC received packet until GRO started processing')
         print('SoftIRQ:  Time from GRO until SoftIRQ started processing')
         print('Free:     Time from when NIC received packet until packet was returned')
         print('          to Linux and freed')
-        print('Total:    Total time from ip*xmit call until SoftIRQ processing')
+        print('Total:    Total time from udp_xmit call until SoftIRQ '
+                'processing')
 
         def print_pcts(data: list[float], label: str) -> None:
             data.sort(key=lambda t : t[0])
@@ -4655,12 +4656,12 @@ class AnalyzeFilter:
         print('\nDelays (in usecs) for each of the following phases of the '
                 'selected packets\'')
         print('lifetimes:')
-        print('Xmit:     Time from ip*xmit call until NIC handoff')
+        print('Xmit:     Time from udp_xmit call until NIC handoff')
         print('Net:      Time from  NIC handoff until GRO started processing')
         print('SoftIRQ:  Time from GRO until SoftIRQ started processing')
         print('Free:     Time from NIC handoff until packet was returned to')
         print('          Linux and freed')
-        print('Total:    Total time from ip*xmit call until SoftIRQ started')
+        print('Total:    Total time from udp_xmit call until SoftIRQ started')
         print()
 
         def print_pcts(data, label):
@@ -5823,12 +5824,12 @@ class AnalyzeIntervals:
         """
 
         # List of <time, event, offset> tuples, where event is one of:
-        # grant_xmit:    time and offset describe a grant passed to ip*xmit
+        # grant_xmit:    time and offset describe a grant passed to udp_xmit
         #                by receiver
         # grant_softirq: time and offset describe a grant processed by
         #                SoftIRQ on sender.
         # data:          time and offset describe a data packet passed to
-        #                ip*xmit by sender (offset is the byte just after the
+        #                udp_xmit by sender (offset is the byte just after the
         #                last one in the packet).
         global rpcs
 
@@ -5905,7 +5906,7 @@ class AnalyzeIntervals:
         global tcp_packets
 
         # Node name -> list of <time, length> pairs, where time gives the
-        # time when a packet was handed off to the NIC (or passed to ip*xmit)
+        # time when a packet was handed off to the NIC (or passed to udp_xmit)
         # and length gives the total length of the packet in bytes.
         node_xmits = defaultdict(list)
 
@@ -7229,7 +7230,7 @@ class AnalyzeNet:
                 'DelayN. Each line corresponds to a packet that was processed '
                 'by homa_gro_receive on core N at the given time with '
                 'the given delay '
-                '(measured end to end from ip_*xmit call to homa_gro_receive '
+                '(measured end to end from udp_xmit call to homa_gro_receive '
                 'call)')
             f.write('\n# '.join(textwrap.wrap(doc)))
             f.write('\n')
@@ -7330,12 +7331,12 @@ class AnalyzeNet:
         print('Node:      Receiving node for packets')
         print('Core:      Core identifier on Node')
         print('Pkts:      Total incoming data packets processed by Core on Node')
-        print('AvgDelay:  Average end-to-end delay from ip_*xmit invocation to '
+        print('AvgDelay:  Average end-to-end delay from udp_xmit invocation to '
                 'GRO (usec)')
         print('MaxDelay:  Maximum end-to-end delay, and the time when the max packet was')
         print('           processed by GRO (usec)')
         print('AvgBack:   Average backup for Core on Node (total data bytes that were')
-        print('           passed to ip_*xmit but not yet seen by GRO) (KB)')
+        print('           passed to udp_xmit but not yet seen by GRO) (KB)')
         print('MaxBack:   Maximum backup for Core (KB) and the time when GRO processed')
         print('           a packet from that backup')
         print('')
@@ -8368,7 +8369,7 @@ class AnalyzeNictx:
         #           the interval
         # queued:   The number of new packet bytes queued during the interval
         # qdisc:    The number of bytes in packets that are queued in the
-        #           qdisc system (they have been passed to ip*xmit but have
+        #           qdisc system (they have been passed to udp_xmit but have
         #           not been handed off to the NIC)
         intervals = []
 
@@ -8421,7 +8422,7 @@ class AnalyzeNictx:
             # Total packets currently owned by NIC
             nic_pkts = 0
 
-            # Total bytes that have been passed to ip*xmit but have not
+            # Total bytes that have been passed to udp_xmit but have not
             # yet been queued in the NIC (they are queued in the qdisc system).
             qdisc_bytes = 0
 
@@ -9051,7 +9052,7 @@ class AnalyzePacket:
 
         print('Packet: RPC id %d, offset %d, delay %6.1f us' % (xmit_id,
                 options.pkt_offset, recv_time - xmit_time))
-        print('%.3f: Packet passed to ip*xmit on %s, core %d' % (xmit_time,
+        print('%.3f: Packet passed to udp_xmit on %s, core %d' % (xmit_time,
                 tx_node, pkt['tx_core']))
         if 'nic' in pkt:
             print('%.3f: Packet handed off to NIC on %s' % (pkt['nic'],
@@ -9163,7 +9164,7 @@ class AnalyzePacket:
         print('Rpc:      Id of packet\'s RPC (on sender)')
         print('Offset:   Offset of packet within message')
         print('Sender:   Node that sent packet')
-        print('TxCore:   Core on which packet was passed to ip*xmit')
+        print('TxCore:   Core on which packet was passed to udp_xmit')
         print('Length:   Number of message bytes in packet')
         print('Prio:     Priority at which packet was transmitted')
         print('Core:     Core on which homa_gro_receive handled packet')
@@ -9218,7 +9219,7 @@ class AnalyzePackets:
         # that core (but not yet freed).
         self.copied = defaultdict(list)
 
-    def tt_ip_xmit(self, trace: dict[str, Any], t: float, core: int, peer, id: int,
+    def tt_udp_xmit(self, trace: dict[str, Any], t: float, core: int, peer, id: int,
             offset: int, length: int) -> None:
         global packets, rpcs
         p = packets[pkt_id(id, offset)]
@@ -10350,10 +10351,10 @@ class AnalyzeRpcs:
         rpc['port'] = port
         rpc.pop('queued', None)
 
-    def tt_ip_xmit(self, trace: dict[str, Any], t: float, core: int, peer: str,
+    def tt_udp_xmit(self, trace: dict[str, Any], t: float, core: int, peer: str,
             id: int, offset: int, wire_bytes: int) -> None:
         global rpcs
-        rpcs[id]['ip_xmits'][offset] = t
+        rpcs[id]['udp_xmits'][offset] = t
 
     def tt_rpc_queued(self, trace: dict[str, Any], t: float, core: int,
             id: int, port: int) -> None:
@@ -10389,12 +10390,12 @@ class AnalyzeRpcs:
     def tt_send_data(self, trace: dict[str, Any], t: float, core: int, id: int,
             offset: int, length: int, qid: int) -> None:
         # Combine the length and other info from this record with the time
-        # from the ip_xmit call. No ip_xmit call? Skip this record too.
+        # from the udp_xmit call. No udp_xmit call? Skip this record too.
         global rpcs
-        ip_xmits = rpcs[id]['ip_xmits']
-        if not offset in ip_xmits:
+        udp_xmits = rpcs[id]['udp_xmits']
+        if not offset in udp_xmits:
             return
-        del ip_xmits[offset]
+        del udp_xmits[offset]
 
     def tt_send_grant(self, trace: dict[str, Any], t: float, core: int,
             id: int, offset: int, priority: int, increment: int) -> None:
@@ -10787,7 +10788,7 @@ class AnalyzeRtt:
             the RPC recorded on the client side in crpc and the server side
             in srpc. Each phase measures from the end of the previous phase;
             if data wasn't available for a phase then the value will be None.
-            prep:       From sendmsg until call to ip*xmit on client
+            prep:       From sendmsg until call to udp_xmit on client
             net:        To GRO on the server
             gro:        To SoftIRQ on the server
             softirq:    To homa_rpc_handoff
@@ -10795,7 +10796,7 @@ class AnalyzeRtt:
             queue:      Wait on queue for receiving thread (alternative to
                         handoff: one of these will be None)
             sendmsg:    To sendmsg call on server
-            prep2:      To call to ip*xmit on server
+            prep2:      To call to udp_xmit on server
             net2:       To GRO on the client
             gro2:       To SoftIRQ on the client
             softirq2:   To homa_rpc_handoff on client
@@ -10863,7 +10864,7 @@ class AnalyzeRtt:
         print('Client Id: RPC id as seen by client')
         print('Server:    Node that served the RPC')
         print('Start:     Time of sendmsg invocation on client')
-        print('Prep:      Time until request passed to ip*xmit')
+        print('Prep:      Time until request passed to udp_xmit')
         print('Net:       Time for request to reach server GRO')
         print('GRO:       Time to finish GRO and wakeup homa_softirq on server')
         print('SIRQ:      Time until server homa_softirq invokes homa_rpc_handoff')
@@ -10871,7 +10872,7 @@ class AnalyzeRtt:
         print('Queue:     Time RPC is enqueued until receiving thread arrives')
         print('App:       Time until application wakes up and invokes sendmsg '
                 'for response')
-        print('Prep2:     Time until response passed to ip*xmit')
+        print('Prep2:     Time until response passed to udp_xmit')
         print('Net2:      Time for response to reach client GRO')
         print('GRO2:      Time to finish GRO and wakeup homa_softirq on client')
         print('SIRQ2:     Time until client homa_softirq invokes homa_rpc_handoff')
@@ -11032,14 +11033,14 @@ class AnalyzeRx:
             f.write('# Pkts:       Packets received by GRO during the interval\n')
             f.write('# Grantable:  # of incoming RPCs that are not fully '
                     'granted\n')
-            f.write('# TxGrant:    KB of new grants passed to ip*xmit during '
+            f.write('# TxGrant:    KB of new grants passed to udp_xmit during '
                     'the interval\n')
             f.write('# Granted:    KB of grants that have been sent, but for '
                     'which corresponding\n')
             f.write('#             data packets have not been transmitted by '
                     'the peer\n')
-            f.write('# IP:         KB of data that have been passed to ip*xmit '
-                    'on sender but\n')
+            f.write('# IP:         KB of data that have been passed to '
+                    'udp_xmit on sender but\n')
             f.write('#             not yet transmitted by NIC; large numbers '
                     'probably indicate\n')
             f.write('#             qdisc backup\n')
@@ -11633,7 +11634,7 @@ class AnalyzeRxsnapshot:
         print('Start:     Time first packet for message received in SoftIRQ')
         print('Length:    Length of incoming message, if known')
         print('Gxmit:     Highest offset for which grant has been passed '
-                'to ip_*xmit')
+                'to udp_xmit')
         print('Rem:       Bytes in message that haven\'t yet been received; '
                 'smaller means')
         print('           higher SRPT priority for grants')
@@ -11641,7 +11642,7 @@ class AnalyzeRxsnapshot:
         print('GSoft:     Highest offset in grant that has been processed '
                 'by SoftIRQ')
         print('Xmit:      Offset just after last byte that has been '
-                'passed to ip*xmit')
+                'passed to udp_xmit')
         print('Nic:       Offset just after last byte that has been queued '
                 'in the NIC')
         print('Gro:       Offset just after last data byte that has been '
@@ -11738,7 +11739,7 @@ class AnalyzeRxsnapshot:
         # (e.g. because of rounding up to packet boundary)
         excess = 0
 
-        # Bytes that have been passed to ip*xmit but not yet processed
+        # Bytes that have been passed to udp_xmit but not yet processed
         # by SoftIRQ
         total_live = 0
 
@@ -11748,7 +11749,7 @@ class AnalyzeRxsnapshot:
             granted_at_t = live_rpc['pre_grant_xmit']
 
             # Envelope of all offsets in transit at the reference time (passed
-            # to ip*xmit but not processed by SoftIRQ).
+            # to udp_xmit but not processed by SoftIRQ).
             min_start = None
             max_end = 0
 
@@ -11834,8 +11835,8 @@ class AnalyzeRxsnapshot:
 
         print('\nFields in the tables below:')
         print('Offset:    Starting offset of packet data within its message')
-        print('Xmit:      Time when sender passed packet to ip*xmit')
-        print('TxCore:    Core where sender passed packet to ip*xmit')
+        print('Xmit:      Time when sender passed packet to udp_xmit')
+        print('TxCore:    Core where sender passed packet to udp_xmit')
         print('Nic:       Time when sender handed off packet to NIC')
         print('Gro:       Time when receiver GRO processed packet')
         print('Free:      Time when packet buffer freed after tx')
@@ -11968,7 +11969,7 @@ class AnalyzeRxsnapshot:
                             print_field_if(pkt, 'priority', '%d')))
 
             if net_grants:
-                print('Outgoing grants that have been passed to ip*xmit but '
+                print('Outgoing grants that have been passed to udp_xmit but '
                         'not received by GRO:')
                 print('Offset      Xmit           TxCore       Gro        '
                         'GCore Prio')
@@ -12277,7 +12278,7 @@ class AnalyzeSync:
         # Node name -> node id (position in get_sorted_nodes()).
         self.node_id = {}
 
-    def tt_ip_xmit(self, trace: dict[str, Any], t: float, core: int, peer,
+    def tt_udp_xmit(self, trace: dict[str, Any], t: float, core: int, peer,
             id: int, offset: int, length: int) -> None:
         node = trace['node']
         key = '%d:%d' % (id, offset)
@@ -13112,8 +13113,8 @@ class AnalyzeTcpdelay:
         print('Analyzer: tcpdelay')
         print('------------------')
         print('Delays in the transmission of TCP packets (all times in usecs):')
-        print('Xmit:     Time from ip*xmit call until driver queued packet for NIC')
-        print('Qdisc:    Time from ip*xmit call until homa_qdisc released '
+        print('Xmit:     Time from udp_xmit call until driver queued packet for NIC')
+        print('Qdisc:    Time from udp_xmit call until homa_qdisc released '
                 'packet for')
         print('          transmission (deferred packets only)')
         print('Gro:      Time from when NIC received packet until GRO started '
@@ -13124,7 +13125,7 @@ class AnalyzeTcpdelay:
         print('Net:      Slight underestimate of time from when NIC '
                 'transmitted packet')
         print('          until GRO processing started (Gro - Free)')
-        print('Total:    Time from ip*xmit call until GRO started processing')
+        print('Total:    Time from udp_xmit call until GRO started processing')
 
         def print_pcts(delays: list[float]) -> None:
             if not delays:
@@ -14292,7 +14293,7 @@ class AnalyzeTxintervals:
             f.write('# Time:       End of the time interval\n')
             f.write('# Gbps:       Rate of data passed to NIC during '
                     'the interval\n')
-            f.write('# TxKB:       KB of data passed to ip*xmit during '
+            f.write('# TxKB:       KB of data passed to udp_xmit during '
                     'the interval\n')
             f.write('# RPCs:       Number of live client RPCs at the end '
                     'of the interval\n')
@@ -14305,8 +14306,8 @@ class AnalyzeTxintervals:
             f.write('# Pkts:       Packets transmitted (forwarded by qdisc) '
                     'during the\n')
             f.write('#             interval\n')
-            f.write('# QDisc:      KB of data that have been passed to ip*xmit '
-                    'but not yet\n')
+            f.write('# QDisc:      KB of data that have been passed to '
+                    'udp_xmit but not yet\n')
             f.write('#             passed to the NIC, as of the end of the '
                     'interval\n')
             f.write('# NicKB:      KB of data passed to NIC during the interval\n')
@@ -14838,12 +14839,12 @@ class AnalyzeTxsnapshot:
                 '(Length - Xmit);')
         print('           smaller means higher SRPT priority for transmission')
         print('Gxmit:     Highest offset for which grant has been passed '
-                'to ip_*xmit')
+                'to udp_xmit')
         print('GGro:      Highest offset in grant that has been received by GRO')
         print('GSoft:     Highest offset in grant that has been processed '
                 'by SoftIRQ')
         print('Xmit:      Offset just after last data byte that has been '
-                'passed to ip*xmit')
+                'passed to udp_xmit')
         print('Nic:       Offset just after last data byte that has been '
                 'queued in the NIC')
         print('Gro:       Offset just after last data byte that has been '
@@ -14915,7 +14916,7 @@ parser.add_option('--gbps', dest='gbps', type=float, default=100.0,
         'analyzers.')
 parser.add_option('--grolat', dest='grolat', default=None,
         metavar='L', help='Used by some analyzers to filter packets based on '
-        'the elapsed time from when the packet was passed to ip*xmit until '
+        'the elapsed time from when the packet was passed to udp_xmit until '
         'it was received by GRO on the destination; it can contain either a '
         'single floating-point value (minimum latency) or two values (min and '
         'max, inclusive).')

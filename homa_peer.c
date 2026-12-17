@@ -354,7 +354,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 
 		flowi4_init_output(&route->flow.u.ip4, key->bound_dev_if,
 				   key->mark, 0, RT_SCOPE_UNIVERSE,
-				   TRANSPORT_PROTOCOL, 0,
+				   IPPROTO_UDP, 0,
 				   ipv6_to_ipv4(route->key.daddr),
 				   ipv6_to_ipv4(route->key.saddr), 0, 0,
 				   key->uid);
@@ -375,7 +375,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 		route->flow.u.ip6.flowi6_oif = key->bound_dev_if;
 		route->flow.u.ip6.flowi6_mark = key->mark;
 		route->flow.u.ip6.flowi6_uid = key->uid;
-		route->flow.flowi_proto = TRANSPORT_PROTOCOL;
+		route->flow.flowi_proto = IPPROTO_UDP;
 		route->flow.u.ip6.fl6_sport = htons(HOMA_UDP_PORT);
 		route->flow.u.ip6.fl6_dport = htons(HOMA_UDP_PORT);
 		dst = ip6_dst_lookup_flow(sock_net(&hsk->sock), &hsk->sock,

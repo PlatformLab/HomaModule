@@ -548,7 +548,7 @@ const char *unit_log_deferred(struct homa_qdisc_dev *qdev)
 		rpc = container_of(node, struct homa_rpc, qrpc.rb_node);
 		unit_log_printf("; ", "[id %llu, offsets", rpc->id);
         	skb_queue_walk(&rpc->qrpc.packets, skb) {
-			h = (struct homa_data_hdr *)homa_header(skb);
+			h = homa_header(skb);
 			unit_log_printf(" ", "%d", ntohl(h->offset));
 		}
 		unit_log_printf("", "]");

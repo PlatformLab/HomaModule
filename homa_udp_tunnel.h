@@ -17,27 +17,23 @@
  */
 #define HOMA_UDP_PORT 5001
 
-/**
- * define TRANSPORT_PROTOCOL - IP protocol number used on the wire for
- * packets carrying Homa messages (Homa packets are encapsulated in UDP).
- */
-#define TRANSPORT_PROTOCOL IPPROTO_UDP
+struct homa_route;
 
-void     homa_udp_encap_err_rcv(struct sock *sk, struct sk_buff *skb, int err,
-				__be16 udp_port, u32 info, u8 *payload);
 void     homa_udp_destroy(struct homa_net *hnet);
+void     homa_udp_err_handler(struct sock *sk, struct sk_buff *skb, int err,
+			      __be16 udp_port, u32 info, u8 *payload);
 int      homa_udp_init(struct homa_net *hnet, struct net *net);
 void     homa_udp_xmit(struct sk_buff *skb, struct homa_net *hnet,
-		       struct dst_entry *dst, struct flowi *flow, u8 tos);
+		       struct homa_route *route, u8 tos);
 
 /**
- * homa_encap_is_homa() - Return true if a packet is a Homa packet.
+ * homa_is_homa() - Return true if a packet is a Homa packet.
  * @skb:          Packet whose transport header is set.
  * @ip_protocol:  The protocol field from @skb's IP header (next header
  *                for IPv6).
  * Return:        See above.
  */
-static inline bool homa_encap_is_homa(struct sk_buff *skb, int ip_protocol)
+static inline bool homa_is_homa(struct sk_buff *skb, int ip_protocol)
 {
 	struct udphdr _uh, *uh;
 
@@ -46,17 +42,6 @@ static inline bool homa_encap_is_homa(struct sk_buff *skb, int ip_protocol)
 	uh = skb_header_pointer(skb, skb_transport_offset(skb), sizeof(_uh),
 				&_uh);
 	return uh && uh->dest == htons(HOMA_UDP_PORT);
-}
-
-/**
- * homa_skb_reserve_tunnel_header() - Configure a newly allocated sk_buff
- * so that its transport header refers to where the UDP header will go,
- * immediately before the Homa header.
- * @skb:     Newly allocated sk_buff, with no headers set up yet.
- */
-static inline void homa_skb_reserve_tunnel_header(struct sk_buff *skb)
-{
-	skb_set_transport_header(skb, -(int)sizeof(struct udphdr));
 }
 
 /**

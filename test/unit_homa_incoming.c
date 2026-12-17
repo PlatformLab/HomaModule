@@ -969,8 +969,8 @@ TEST_F(homa_incoming, homa_copy_to_user__basics)
 			       self->server_ip, self->server_port,
 			       self->client_id, 1000, 4000);
 	ASSERT_NE(NULL, crpc);
-	self->data.msg_length = htonl(4000);
 	self->data.offset = htonl(1400);
+	self->data.msg_length = htonl(4000);
 	homa_data_pkt(mock_skb_alloc(self->server_ip, self->client_ip,
 				     &self->data.common, 1400, 101000), crpc);
 	self->data.offset = htonl(2800);
@@ -1110,7 +1110,7 @@ TEST_F(homa_incoming, homa_copy_to_user__skb_data_extends_past_message_end)
 
 	unit_log_clear();
 	mock_copy_to_user_dont_copy = -1;
-	h = (struct homa_data_hdr *)homa_header(skb_peek(&crpc->msgin.packets));
+	h = homa_header(skb_peek(&crpc->msgin.packets));
 	h->offset = htonl(4000);
 	homa_rpc_lock(crpc);
 	EXPECT_EQ(0, -homa_copy_to_user(crpc));
@@ -1652,8 +1652,8 @@ TEST_F(homa_incoming, homa_data_pkt__wrong_client_rpc_state)
 
 	ASSERT_NE(NULL, crpc);
 	crpc->state = RPC_DEAD;
-	self->data.msg_length = htonl(2000);
 	self->data.offset = htonl(1400);
+	self->data.msg_length = htonl(2000);
 	homa_data_pkt(mock_skb_alloc(self->server_ip, self->client_ip,
 				     &self->data.common, 600, 1400), crpc);
 	EXPECT_EQ(600, crpc->msgin.bytes_remaining);
@@ -1773,8 +1773,8 @@ TEST_F(homa_incoming, homa_data_pkt__homa_add_packet_returns_error)
 	ASSERT_NE(NULL, crpc);
 	unit_log_clear();
 	crpc->msgout.next_xmit_offset = crpc->msgout.length;
-	self->data.msg_length = htonl(1600);
 	self->data.offset = htonl(2000000);
+	self->data.msg_length = htonl(1600);
 	homa_data_pkt(mock_skb_alloc(self->server_ip, self->client_ip,
 				     &self->data.common, 1400, 0), crpc);
 	EXPECT_EQ(0, skb_queue_len(&crpc->msgin.packets));
@@ -1792,8 +1792,8 @@ TEST_F(homa_incoming, homa_data_pkt__handoff)
 	crpc->msgout.next_xmit_offset = crpc->msgout.length;
 
 	/* First packet triggers handoff. */
-	self->data.msg_length = htonl(3000);
 	self->data.offset = htonl(1400);
+	self->data.msg_length = htonl(3000);
 	homa_data_pkt(mock_skb_alloc(self->server_ip, self->client_ip,
 				     &self->data.common, 1400, 0), crpc);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.ready_rpcs));
@@ -1805,8 +1805,8 @@ TEST_F(homa_incoming, homa_data_pkt__handoff)
 	/* Second packet doesn't trigger a handoff because one is
 	 * already pending.
 	 */
-	self->data.msg_length = htonl(3000);
 	self->data.offset = htonl(2800);
+	self->data.msg_length = htonl(3000);
 	unit_log_clear();
 	homa_data_pkt(mock_skb_alloc(self->server_ip, self->client_ip,
 				     &self->data.common, 200, 0), crpc);

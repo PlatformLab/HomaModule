@@ -72,7 +72,7 @@ struct homa_offload_core {
 };
 DECLARE_PER_CPU(struct homa_offload_core, homa_offload_core);
 
-int      homa_gro_complete(struct sock *sk, struct sk_buff *skb, int nhoff);
+int      homa_gro_complete(struct sock *sk, struct sk_buff *skb, int hoffset);
 void     homa_gro_gen2(struct homa *homa, struct sk_buff *skb);
 void     homa_gro_gen3(struct homa *homa, struct sk_buff *skb);
 struct sk_buff *homa_gro_receive(struct sock *sk, struct list_head *held_list,

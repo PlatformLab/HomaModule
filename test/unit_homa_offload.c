@@ -3,7 +3,6 @@
 #include "homa_impl.h"
 #include "homa_offload.h"
 #include "homa_rpc.h"
-#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -42,8 +41,8 @@ FIXTURE_SETUP(homa_offload)
 		.type = DATA,
 		.sender_id = cpu_to_be64(1000)
 	};
-	self->header.msg_length = htonl(10000);
 	self->header.offset = htonl(2000);
+	self->header.msg_length = htonl(10000);
 	for (i = 0; i < GRO_HASH_BUCKETS; i++) {
 		INIT_LIST_HEAD(&self->napi.gro.hash[i].list);
 		self->napi.gro.hash[i].count = 0;
@@ -87,18 +86,6 @@ FIXTURE_TEARDOWN(homa_offload)
 	unit_teardown();
 }
 
-TEST_F(homa_offload, homa_gro_receive__flush_already_set)
-{
-	struct sk_buff *skb;
-
-	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
-			   1400);
-	NAPI_GRO_CB(skb)->flush = 1;
-	cur_offload_core->held_skb = NULL;
-	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->empty_list, skb));
-	EXPECT_EQ(NULL, cur_offload_core->held_skb);
-	kfree_skb(skb);
-}
 TEST_F(homa_offload, homa_gro_receive__cant_pull_header)
 {
 	struct sk_buff *skb;
@@ -133,6 +120,18 @@ TEST_F(homa_offload, homa_gro_receive__no_udp_checksum)
 	EXPECT_EQ(SKB_DROP_REASON_UDP_CSUM, mock_drop_reasons[0]);
 	EXPECT_EQ(NULL, cur_offload_core->held_skb);
 }
+TEST_F(homa_offload, homa_gro_receive__flush_already_set)
+{
+	struct sk_buff *skb;
+
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
+	NAPI_GRO_CB(skb)->flush = 1;
+	cur_offload_core->held_skb = NULL;
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->empty_list, skb));
+	EXPECT_EQ(NULL, cur_offload_core->held_skb);
+	kfree_skb(skb);
+}
 TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 {
 	struct in6_addr client_ip = unit_get_in_addr("196.168.0.1");
@@ -150,8 +149,8 @@ TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 	h.common.dport = htons(server_port);
 	h.common.type = DATA;
 	h.common.sender_id = cpu_to_be64(client_id);
-	h.msg_length = htonl(10000);
 	h.offset = htonl(2000);
+	h.msg_length = htonl(10000);
 
 	srpc = unit_server_rpc(&self->hsk, UNIT_RCVD_ONE_PKT,
 			&client_ip, &server_ip, client_port, server_id, 10000,
@@ -306,7 +305,7 @@ TEST_F(homa_offload, homa_gro_receive__held_skb_not_in_merge_list)
 	EXPECT_EQ(3, cur_offload_core->held_bucket);
 	kfree_skb(skb);
 }
-TEST_F(homa_offload, homa_gro_receive__held_skb__in_merge_list_but_wrong_proto)
+TEST_F(homa_offload, homa_gro_receive__held_skb_not_homa)
 {
 	struct sk_buff *skb;
 	int same_flow;
@@ -321,27 +320,6 @@ TEST_F(homa_offload, homa_gro_receive__held_skb__in_merge_list_but_wrong_proto)
 		ipv6_hdr(self->skb)->nexthdr = IPPROTO_TCP;
 	else
 		ip_hdr(self->skb)->protocol = IPPROTO_TCP;
-	cur_offload_core->held_bucket = 2;
-	EXPECT_EQ(NULL, homa_gro_receive(&self->sk,
-			&self->napi.gro.hash[3].list, skb));
-	same_flow = NAPI_GRO_CB(skb)->same_flow;
-	EXPECT_EQ(0, same_flow);
-	EXPECT_EQ(skb, cur_offload_core->held_skb);
-	EXPECT_EQ(3, cur_offload_core->held_bucket);
-	kfree_skb(skb);
-}
-TEST_F(homa_offload, homa_gro_receive__held_skb_not_homa)
-{
-	struct sk_buff *skb;
-	int same_flow;
-
-	self->header.offset = htonl(6000);
-	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
-			   1400);
-	skb->hash = 3;
-	NAPI_GRO_CB(skb)->same_flow = 0;
-	cur_offload_core->held_skb = self->skb;
-	udp_hdr(self->skb)->dest = htons(HOMA_UDP_PORT + 1);
 	cur_offload_core->held_bucket = 2;
 	EXPECT_EQ(NULL, homa_gro_receive(&self->sk,
 			&self->napi.gro.hash[3].list, skb));

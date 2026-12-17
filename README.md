@@ -96,7 +96,7 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
      sysctl mechanism. For details, see the man page `homa.7`.
 
 ## Significant changes
-- November 2026: Homa packets are now carried in UDP datagrams instead of
+- December 2026: Homa packets are now carried in UDP datagrams instead of
   using IP protocol 146 on the wire, applications still open Homa sockets
   with IPPROTO_HOMA. TCP hijacking has been removed. Peers must run the
   same version of Homa.

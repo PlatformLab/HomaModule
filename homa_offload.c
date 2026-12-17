@@ -101,15 +101,17 @@ void homa_send_ipis(void)
  * unusual way: it simply aggregates all packets targeted to a particular
  * destination port, so that the entire bundle can get through the networking
  * stack in a single traversal.
- * @sk:         Socket that received @skb.
+ * @sk:         UDP tunneling socket that received @skb.
  * @held_list:  Pointer to header for list of packets that are being
  *              held for possible GRO merging. Note: this list contains
  *              only packets matching a given hash.
  * @skb:        The newly arrived packet.
  *
- * Return: If the return value is non-NULL, it refers to an skb in
- * gro_list. The skb will be removed from the list by the caller and
- * passed up the stack immediately.
+ * Return: NULL or ERR_PTR(-EINPROGRESS). NULL means that @skb still
+ * belongs to the caller (it has been merged into a held packet, or must
+ * be passed up immediately, or should be held). ERR_PTR(-EINPROGRESS)
+ * means that this function has taken @skb (e.g. discarded it or passed
+ * it up the stack) and the caller must not use it again.
  */
 struct sk_buff *homa_gro_receive(struct sock *sk, struct list_head *held_list,
 				 struct sk_buff *skb)
@@ -159,7 +161,7 @@ struct sk_buff *homa_gro_receive(struct sock *sk, struct list_head *held_list,
 	// 	return ERR_PTR(-EINPROGRESS);
 	// }
 
-	h_new = (struct homa_data_hdr *)homa_header(skb);
+	h_new = homa_header(skb);
 	offload_core = &per_cpu(homa_offload_core, smp_processor_id());
 	busy = (now - offload_core->last_gro) < homa->gro_busy_cycles;
 	offload_core->last_active = now;
@@ -251,7 +253,7 @@ struct sk_buff *homa_gro_receive(struct sock *sk, struct list_head *held_list,
 				protocol = ipv6_hdr(held_skb)->nexthdr;
 			else
 				protocol = ip_hdr(held_skb)->protocol;
-			if (!homa_encap_is_homa(held_skb, protocol)) {
+			if (!homa_is_homa(held_skb, protocol)) {
 				tt_record3("homa_gro_receive held_skb 0x%0x%0x isn't Homa: protocol %d",
 					   tt_hi(held_skb), tt_lo(held_skb),
 					   protocol);
@@ -353,7 +355,7 @@ void homa_gro_gen2(struct homa *homa, struct sk_buff *skb)
 	 * cores. See balance.txt for overall design information on load
 	 * balancing.
 	 */
-	struct homa_data_hdr *h = (struct homa_data_hdr *)homa_header(skb);
+	struct homa_data_hdr *h = homa_header(skb);
 	struct homa_offload_core *offload_core;
 	int this_core = smp_processor_id();
 	int candidate = this_core;
@@ -409,7 +411,7 @@ void homa_gro_gen3(struct homa *homa, struct sk_buff *skb)
 	/* See balance.txt for overall design information on the Gen3
 	 * load balancer.
 	 */
-	struct homa_data_hdr *h = (struct homa_data_hdr *)homa_header(skb);
+	struct homa_data_hdr *h = homa_header(skb);
 	u64 now, busy_time;
 	int *candidates;
 	int i, core;
@@ -446,16 +448,16 @@ void homa_gro_gen3(struct homa *homa, struct sk_buff *skb)
  * homa_gro_complete() - This function is invoked just before a packet that
  * was held for GRO processing is passed up the network stack, in case the
  * protocol needs to do some cleanup on the merged packet.
- * @sk:      Socket that received @skb; not used.
+ * @sk:      UDP tunneling socket that received @skb; not used.
  * @skb:     The packet for which GRO processing is now finished.
- * @nhoff:   Offset within the packet of the Homa header (not used).
+ * @hoffset: Offset within the packet of the Homa header (not used).
  *
  * Return:   Always returns 0, signifying success.
  */
-int homa_gro_complete(struct sock *sk, struct sk_buff *skb, int nhoff)
+int homa_gro_complete(struct sock *sk, struct sk_buff *skb, int hoffset)
 {
-	struct homa_data_hdr *h = (struct homa_data_hdr *)homa_header(skb);
 	struct homa *homa = homa_net(dev_net(skb->dev))->homa;
+	struct homa_data_hdr *h = homa_header(skb);
 
 	// tt_record4("homa_gro_complete type %d, id %d, offset %d, count %d",
 	//		h->common.type, homa_local_id(h->common.sender_id),

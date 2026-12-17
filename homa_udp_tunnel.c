@@ -28,7 +28,7 @@ int homa_udp_init(struct homa_net *hnet, struct net *net)
 		/* Any nonzero value enables the encap callbacks. */
 		.encap_type = 1,
 		.encap_rcv = homa_softirq,
-		.encap_err_rcv = homa_udp_encap_err_rcv,
+		.encap_err_rcv = homa_udp_err_handler,
 #ifndef __STRIP__ /* See strip.py */
 		.gro_receive = homa_gro_receive,
 		.gro_complete = homa_gro_complete,
@@ -87,15 +87,15 @@ void homa_udp_destroy(struct homa_net *hnet)
  *           packet is consumed.
  * @hnet:    Homa's information about the namespace in which the packet
  *           is sent.
- * @dst:     Route for the packet; the caller's reference is consumed.
- * @flow:    Addressing information for the packet (the flow used to
- *           look up @dst).
+ * @route:   Route for the packet.
  * @tos:     Value for the TOS field of the IP header (traffic class for
  *           IPv6).
  */
 void homa_udp_xmit(struct sk_buff *skb, struct homa_net *hnet,
-		   struct dst_entry *dst, struct flowi *flow, u8 tos)
+		   struct homa_route *route, u8 tos)
 {
+	struct dst_entry *dst = homa_route_dst(route);
+	struct flowi *flow = homa_route_flow(route);
 	bool ipv6 = dst->ops->family == AF_INET6;
 	struct socket *udp_sock;
 
@@ -144,7 +144,7 @@ void homa_udp_xmit(struct sk_buff *skb, struct homa_net *hnet,
 }
 
 /**
- * homa_udp_encap_err_rcv() - Invoked by the UDP stack when an ICMP error
+ * homa_udp_err_handler() - Invoked by the UDP stack when an ICMP error
  * message arrives for a Homa packet; aborts the RPCs affected by the error.
  * @sk:       Homa's UDP tunnel socket for the namespace.
  * @skb:      The ICMP message; skb->data refers to the IP header of the
@@ -156,8 +156,8 @@ void homa_udp_xmit(struct sk_buff *skb, struct homa_net *hnet,
  * @payload:  Homa header of the original packet (only the part included in
  *            the ICMP message is present).
  */
-void homa_udp_encap_err_rcv(struct sock *sk, struct sk_buff *skb, int err,
-			    __be16 udp_port, u32 info, u8 *payload)
+void homa_udp_err_handler(struct sock *sk, struct sk_buff *skb, int err,
+			  __be16 udp_port, u32 info, u8 *payload)
 {
 	struct homa_net *hnet = homa_net(sock_net(sk));
 	__be16 *dport, dport_buf;

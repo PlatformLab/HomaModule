@@ -59,6 +59,8 @@
 
 #define homa_rpc_put mock_rpc_put
 
+#define ip4_dst_hoplimit mock_ip4_dst_hoplimit
+
 #undef kmalloc
 #define kmalloc mock_kmalloc
 
@@ -121,7 +123,6 @@
 #define register_net_sysctl mock_register_net_sysctl
 
 #define signal_pending(...) mock_signal_pending
-#define ip4_dst_hoplimit mock_ip4_dst_hoplimit
 
 #undef set_active_memcg
 #define set_active_memcg mock_set_active_memcg
@@ -194,11 +195,10 @@ extern bool        mock_ipv6;
 extern bool        mock_ipv6_default;
 extern int         mock_kmalloc_errors;
 extern int         mock_kthread_create_errors;
-extern int         mock_pernet_init;
 extern int         mock_link_mbps;
 extern int         mock_log_wakeups;
-extern int         mock_log_udp;
 extern int         mock_log_rcu_sched;
+extern int         mock_log_udp;
 extern int         mock_max_grants;
 extern int         mock_max_skb_frags;
 extern __u16       mock_min_default_port;
@@ -216,6 +216,7 @@ extern int         mock_prepare_to_wait_errors;
 extern int         mock_prepare_to_wait_status;
 extern char        mock_printk_output[];
 extern int         mock_queue_index;
+extern int         mock_register_pernet_errors;
 extern int         mock_register_protosw_errors;
 extern int         mock_register_qdisc_errors;
 extern int         mock_register_sysctl_errors;
@@ -231,11 +232,11 @@ extern struct task_struct
 extern int         mock_total_spin_locks;
 extern int         mock_trylock_errors;
 extern u64         mock_tt_cycles;
+extern int         mock_udp_create_errors;
 extern int         mock_vmalloc_errors;
 extern int         mock_wait_intr_irq_errors;
 extern int         mock_xmit_log_verbose;
 extern char        mock_xmit_prios[];
-extern int         mock_udp_create_errors;
 
 extern struct task_struct *current_task;
 
@@ -244,7 +245,6 @@ struct page *
 struct Qdisc
 	   *mock_alloc_qdisc(struct netdev_queue *dev_queue);
 int         mock_check_error(int *errorMask);
-int         mock_ip4_dst_hoplimit(const struct dst_entry *dst);
 void        mock_clear_xmit_prios(void);
 s64         mock_cmpxchg(atomic64_t *target, s64 old, s64 new);
 unsigned int mock_compound_order(struct page *page);
@@ -264,6 +264,7 @@ unsigned int
 void        mock_get_page(struct page *page);
 struct homa_net
 	   *mock_hnet(int index, struct homa *homa);
+int         mock_ip4_dst_hoplimit(const struct dst_entry *dst);
 bool        mock_is_locked(void *lock);
 void       *mock_kmalloc(size_t size, gfp_t flags);
 void        mock_local_bh_disable(void);
@@ -326,6 +327,12 @@ struct sk_buff *
 	    mock_tcp_skb(struct in6_addr *saddr, struct in6_addr *daddr,
 			 int sequence, int extra_bytes);
 void        mock_teardown(void);
+int         mock_udp_create(struct net *net, struct udp_port_cfg *cfg,
+			    struct socket **result);
+void        mock_udp_log_xmit(struct sk_buff *skb, u8 tos);
+void        mock_udp_push(struct sk_buff *skb, const char *name, u8 tos,
+			  __be32 label, __be16 sport, __be16 dport,
+			  bool nocheck);
 void       *mock_vmalloc(size_t size);
 
 #endif /* _HOMA_MOCK_H */

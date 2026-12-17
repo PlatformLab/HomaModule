@@ -224,13 +224,6 @@ static struct ctl_table homa_ctl_table[] = {
 		.proc_handler	= homa_dointvec
 	},
 	{
-		.procname	= "gso_force_software",
-		.data		= OFFSET(gso_force_software),
-		.maxlen		= sizeof(int),
-		.mode		= 0644,
-		.proc_handler	= homa_dointvec
-	},
-	{
 		.procname	= "link_mbps",
 		.data		= OFFSET(link_mbps),
 		.maxlen		= sizeof(int),
@@ -1524,7 +1517,7 @@ void homa_unhash(struct sock *sk)
 /**
  * homa_softirq() - This function is invoked at SoftIRQ level to handle
  * incoming packets.
- * @sk:    Socket that received @skb; not used.
+ * @sk:    UDP tunneling socket that received @skb; not used.
  * @skb:   The incoming packet. It may have a frag_list of additional
  *         packets.
  * Return: Always 0
@@ -1669,8 +1662,8 @@ discard:
 		UNIT_LOG("; ", "homa_softirq id %lld, offsets",
 			 homa_local_id(h->sender_id));
 		for (skb2 = packets; skb2; skb2 = skb2->next) {
-			struct homa_data_hdr *h3 = (struct homa_data_hdr *)
-					homa_header(skb2);
+			struct homa_data_hdr *h3 = homa_header(skb2);
+
 			UNIT_LOG("", " %d", ntohl(h3->offset));
 		}
 #endif /* __UNIT_TEST__ */

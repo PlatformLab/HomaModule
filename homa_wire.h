@@ -157,9 +157,7 @@ struct homa_ack {
  * structured as a GSO packet with the following format:
  *
  *    |-----------------------|
- *    |                       |
  *    |     homa_data_hdr     |
- *    |                       |
  *    |---------------------- |
  *    |                       |
  *    |                       |
@@ -194,6 +192,12 @@ struct homa_ack {
 struct homa_data_hdr {
 	struct homa_common_hdr common;
 
+	/**
+	 * @offset: Offset within message of the first byte of data in
+	 * this packet.
+	 */
+	__be32 offset;
+
 	/** @msg_length: Total #bytes in the message. */
 	__be32 msg_length;
 
@@ -220,12 +224,6 @@ struct homa_data_hdr {
 	 * (it has already been sent previously).
 	 */
 	u8 retransmit;
-
-	/**
-	 * @offset: Offset within message of the first byte of data in
-	 * this packet.
-	 */
-	__be32 offset;
 } __packed;
 
 /**
@@ -233,10 +231,9 @@ struct homa_data_hdr {
  * @skb:     Packet whose transport header refers to the UDP header.
  * Return:   The Homa header.
  */
-static inline struct homa_common_hdr *homa_header(struct sk_buff *skb)
+static inline void *homa_header(struct sk_buff *skb)
 {
-	return (struct homa_common_hdr *)(skb_transport_header(skb) +
-					  sizeof(struct udphdr));
+	return skb_transport_header(skb) + sizeof(struct udphdr);
 }
 
 /**

@@ -38,7 +38,11 @@ endif
 
 WARNS :=     -Wall -Wundef -Wno-trigraphs -Wno-sign-compare -Wuninitialized \
 		-Wno-strict-aliasing -Wunused-but-set-variable -Werror
-CFLAGS :=    -std=gnu11 $(WARNS) -Wstrict-prototypes -MD -no-pie -g \
+
+# Some kernel headers (e.g. net/addrconf.h) mix char and unsigned char
+# pointers; the kernel itself is compiled with -Wno-pointer-sign.
+CFLAGS :=    -std=gnu11 $(WARNS) -Wno-pointer-sign -Wstrict-prototypes \
+		-MD -no-pie -g \
 		$(CINCLUDES) $(DEFS) -fsanitize=address \
 		-fno-omit-frame-pointer -fms-extensions
 CCFLAGS :=   -std=c++11 $(WARNS) -MD -g $(CCINCLUDES) $(DEFS) \

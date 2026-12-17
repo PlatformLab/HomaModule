@@ -599,10 +599,6 @@ that add to the load of the core will not be performed.
 An integer value that determines how Homa processes incoming packets
 at the GRO level. See code in homa_offload.c for more details.
 .TP
-.IR gso_force_software
-If this value is nonzero, Homa will perform GSO in software instead of
-asking the NIC to perform segmentation in hardware.
-.TP
 .IR homa_share
 When there exist both Homa and TCP packets whose transmission has been
 deferred because the NIC queue is overloaded, this determines how the
