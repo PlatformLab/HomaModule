@@ -1314,6 +1314,7 @@ tcp_server::tcp_server(int port, int id, int num_threads, int service_usecs,
 	: mutex(0)
 	, port(port)
         , id(id)
+	, experiment(experiment)
 	, service_cycles(service_usecs*get_cycles_per_sec()/1e06)
 	, listen_fd(-1)
 	, epoll_fd(-1)
