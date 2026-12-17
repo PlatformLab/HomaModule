@@ -79,18 +79,10 @@ TypeToDo = Any
 #                    returns. Missing if rx not live during trace.
 # sendmsg:           Time when homa_sendmsg was invoked
 # send_data_pkts:    List of outgoing data packets, sorted in order of
-#                    'xmit'.
+#                    'xmit'. This includes only TSO packets, not segments
+#                    generated from them (i.e. the packets will include a
+#                    'tso_length' field).
 # send_grant_pkts:   List of all outgoing grant packets
-# start_msg_xmit:    List of times when START_MSG packets for this RPC's
-#                    outgoing message were passed to udp_xmit
-# start_msg_nic:     List of times when START_MSG packets for this RPC's
-#                    outgoing message were queued in the NIC
-# start_msg_free:    List of times when START_MSG packets for this RPC's
-#                    outgoing message were freed after transmission
-# start_msg_gro:     List of times when START_MSG packets for this RPC's
-#                    incoming message were processed by GRO
-# start_msg_softirq: List of times when START_MSG packets for this RPC's
-#                    incoming message were processed by SoftIRQ
 # tx_live:           Range of times [start, end] when the outgoing message was
 #                    partially transmitted. Starts when homa_sendmsg is called,
 #                    ends when last data packet is transmitted by the NIC.
@@ -126,12 +118,7 @@ class RpcDict(dict):
             'udp_xmits': {},
             'resend_rx': [],
             'resend_tx': [],
-            'retransmits': {},
-            'start_msg_xmit': [],
-            'start_msg_nic': [],
-            'start_msg_free': [],
-            'start_msg_gro': [],
-            'start_msg_softirq': []
+            'retransmits': {}
         }
         self[id] = new_rpc
         return new_rpc
@@ -378,12 +365,14 @@ tcp_rpcs = {}
 # tx_min_gro_free:Smallest value of pkt['gro'] - pkt['free_tx_skb'] for any
 #                 segment of a packet passed to NIC in this interval (None if
 #                 no packets freed)
+# tx_grants:      Number of outgoing messages with bytes that have been
+#                 explicitly granted but not yet passed to NIC
 # tx_grant_xmit:  Bytes of grant that have been passsed to udp_xmit but not yet
 #                 received by GRO, as of the end of the interval
 # tx_grant_gro:   Bytes of grant that have been received by GRO but not SoftIRQ,
 #                 as of the end of the interval
 # tx_grant_avl:   Bytes of grant that have been received by SoftIRQ but not
-#                 yet transmitted, as of the end of the interval
+#                 yet passed to the NIC, as of the end of the interval
 # tx_new_grants:  Bytes of grants that became available at SoftIRQ level
 #                 during the interval
 #
@@ -395,7 +384,7 @@ tcp_rpcs = {}
 # rx_bytes:       Number of bytes of data received by GRO during the interval
 # rx_grantable:   Number of incoming RPCs that have not been fully granted
 # rx_granted:     Bytes of grant that have been transmitted, but for which
-#                 corresponding data has not been transmitted
+#                 corresponding data has not been passed to NIC
 # rx_data_xmit:   Number of bytes of data that have been passed to udp_xmit by
 #                 the sender but not yet received by GRO, as of the end of
 #                 the interval
@@ -954,17 +943,7 @@ def get_sorted_nodes() -> list[str]:
     if get_sorted_nodes.result != None:
         return get_sorted_nodes.result
 
-    # First see if all of the names contain numbers.
-    nodes = traces.keys()
-    got_nums = True
-    for node in nodes:
-        if extract_num(node) == None:
-            got_nums = False
-            break
-    if not got_nums:
-        get_sorted_nodes.result = sorted(nodes)
-    else:
-        get_sorted_nodes.result = sorted(nodes, key=lambda name : extract_num(name))
+    get_sorted_nodes.result = sort_nodes(traces.keys())
     return get_sorted_nodes.result
 get_sorted_nodes.result = None
 
@@ -1060,6 +1039,20 @@ def get_xmit_time(offset: int, rpc: dict[str, Any],
     if xmit == 1e20:
         return fallback
     return xmit
+
+def interval_avg(node: str, metric: str):
+    """
+    Return the average value of a particular metric across all of the intervals
+    for a particular node.
+    node:       Name of the node to consider
+    metric:     Name of the metric to average
+    """
+
+    global intervals
+    total = 0
+    for interval in intervals[node]:
+        total += interval[metric]
+    return total / len(intervals[node])
 
 def pkt_id(id: int, offset: int) -> str:
     return '%d:%d' % (id, offset)
@@ -1590,6 +1583,19 @@ def set_tcp_ip_node(tcp_endpoint: str, node: str) -> None:
     key = tcp_endpoint[:-4]
     ip_to_node[key] = node
 
+def sort_nodes(nodes: Collection[str]) -> list[str]:
+    """
+    Returns a sorted copy of nodes (a collection of node names). Names
+    containing numbers come first, sorted by number; names without
+    numbers come last, sorted alphabetically.
+    """
+    def key(name: str) -> tuple[int, int, str]:
+        num = extract_num(name)
+        if num == None:
+            return (1, 0, name)
+        return (0, num, name)
+    return sorted(nodes, key=key)
+
 def sort_pkts(pkts: Collection[dict[str, Any]],
         keys: Collection[str]) -> list[dict[str, Any]]:
     """
@@ -1786,7 +1792,8 @@ class Dispatcher:
         global traces
         start_ns = time.time_ns()
         self.__build_parse_table()
-        prefix_matcher = re.compile(r' *([-0-9.]+) us .* \[C([0-9]+)\] (.*)')
+        # Note: "[^[]*" is much faster than ".*" here (no backtracking).
+        prefix_matcher = re.compile(r' *([-0-9.]+) us [^[]*\[C([0-9]+)\] (.*)')
 
         trace = {}
         trace['file'] = file
@@ -1820,6 +1827,13 @@ class Dispatcher:
             if first:
                 trace['first_time'] = t
                 first = False
+            elif t < trace['first_time']:
+                # tt_record reads the clock before claiming a buffer slot,
+                # so a thread preempted in between can write a record
+                # later with an older timestamp. If such a record ends up
+                # before the start of the trace, discard it: analyzers
+                # assume all events fall within [first_time, last_time].
+                continue
             trace['last_time'] = t
             trace['records'] += 1
             prefix = msg[0:self.prefix_length]
@@ -1940,20 +1954,6 @@ class Dispatcher:
     # match:        The match object returned by re.match
     # interests:    The list of objects to notify for this event
 
-    def __gro_start(self, trace: dict[str, Any], time: float, core: int,
-            match: re.Match, interests: list[TypeToDo]) -> None:
-        peer = match.group(1)
-        id = int(match.group(2))
-        msg_length = int(match.group(3))
-        for interest in interests:
-            interest.tt_gro_start(trace, time, core, peer, id, msg_length)
-
-    patterns.append({
-        'name': 'gro_start',
-        'regexp': 'homa_gro_receive got START_MSG from ([^,]+), id ([0-9]+), '
-                  'msg_length ([0-9]+)'
-    })
-
     def __gro_data(self, trace: dict[str, Any], time: float, core: int,
             match: re.Match, interests: list[TypeToDo]) -> None:
         peer = match.group(1)
@@ -1996,18 +1996,6 @@ class Dispatcher:
         'name': 'gro_ctl',
         'regexp': 'homa_gro_receive got packet from (0x[0-9a-f]+) id ([0-9]+), '
                 'type (0x[0-9a-f]+)'
-    })
-
-    def __softirq_start(self, trace: dict[str, Any], time: float, core: int,
-            match: re.Match, interests: list[TypeToDo]) -> None:
-        id = int(match.group(1))
-        msg_length = int(match.group(2))
-        for interest in interests:
-            interest.tt_softirq_start(trace, time, core, id, msg_length)
-
-    patterns.append({
-        'name': 'softirq_start',
-        'regexp': 'processing START_MSG for id ([0-9]+), msg_length ([0-9]+)'
     })
 
     def __softirq_data(self, trace: dict[str, Any], time: float, core: int,
@@ -2053,22 +2041,6 @@ class Dispatcher:
         'name': 'udp_xmit',
         'regexp': 'calling homa_udp_xmit: peer ([^,]+), id ([0-9]+), '
                   'offset ([0-9]+), length ([0-9]+)'
-    })
-
-    def __send_start(self, trace: dict[str, Any], time: float, core: int,
-            match: re.Match, interests: list[TypeToDo]) -> None:
-        daddr = match.group(1)
-        dport = int(match.group(2))
-        id = int(match.group(3))
-        msg_length = int(match.group(4))
-        for interest in interests:
-            interest.tt_send_start(trace, time, core, id, msg_length, daddr,
-                    dport)
-
-    patterns.append({
-        'name': 'send_start',
-        'regexp': r'Sending START_MSG to (0x[a-f0-9]+):([0-9]+) for '
-                   'id ([0-9]+), length ([0-9]+)'
     })
 
     def __send_data(self, trace: dict[str, Any], time: float, core: int,
@@ -2118,22 +2090,6 @@ class Dispatcher:
                   r'id ([0-9]+), offset ([0-9]+), qid ([0-9]+) \(([^)]+)\)'
     })
 
-    def __nic_start(self, trace: dict[str, Any], time: float, core: int,
-            match: re.Match, interests: list[TypeToDo]) -> None:
-        peer = match.group(2)
-        id = int(match.group(3))
-        msg_length = int(match.group(4))
-        tx_queue = match.group(5)
-        for interest in interests:
-            interest.tt_nic_start(trace, time, core, peer, id, msg_length,
-                                  tx_queue)
-
-    patterns.append({
-        'name': 'nic_start',
-        'regexp': 'sent START_MSG via (mlx|ice) to ([^,]+), id ([0-9]+), '
-                  'length ([0-9]+), queue (0x[0-9a-f]+)'
-    })
-
     def __nic_data(self, trace: dict[str, Any], time: float, core: int,
             match: re.Match, interests: list[TypeToDo]) -> None:
         peer = match.group(2)
@@ -2162,18 +2118,6 @@ class Dispatcher:
         'name': 'nic_grant',
         'regexp': 'sent homa grant via (mlx|ice) to ([^,]+), id ([0-9]+), '
                   'offset ([0-9]+), queue (0x[0-9a-f]+)'
-    })
-
-    def __free_start(self, trace: dict[str, Any], time: float, core: int,
-            match: re.Match, interests: list[TypeToDo]) -> None:
-        id = int(match.group(1))
-        qid = int(match.group(2))
-        for interest in interests:
-            interest.tt_free_start(trace, time, core, id, qid)
-
-    patterns.append({
-        'name': 'free_start',
-        'regexp': 'freeing tx skb for START_MSG, id ([0-9]+), qid ([0-9]+)'
     })
 
     def __free_tx_skb(self, trace: dict[str, Any], time: float, core: int,
@@ -2428,6 +2372,18 @@ class Dispatcher:
     patterns.append({
         'name': 'retransmit',
         'regexp': 'retransmitting offset ([0-9]+), length ([0-9]+), id ([0-9]+)'
+    })
+
+    def __unsched(self, trace: dict[str, Any], time: float, core: int,
+            match: re.Match, interests: list[TypeToDo]) -> None:
+        id = int(match.group(1))
+        num_bytes = int(match.group(2))
+        for interest in interests:
+            interest.tt_unsched(trace, time, core, id, num_bytes)
+
+    patterns.append({
+        'name': 'unsched',
+        'regexp': 'Incoming message for id ([0-9]+) has ([0-9]+) unscheduled'
     })
 
     def __lock_wait(self, trace: dict[str, Any], time: float, core: int,
@@ -3049,24 +3005,23 @@ class AnalyzeActivity:
         nodes = defaultdict(lambda : defaultdict(lambda: 0))
 
         for pkt in packets.values():
-            if not pkt['tx_node'] or not 'tso_length' in pkt:
+            if (not pkt['tx_node'] or not 'tso_length' in pkt
+                    or not 'nic' in pkt):
                 continue
             node_stats = nodes[pkt['tx_node']]
             node_stats['homa_pkts'] += 1
             node_stats['homa_bytes'] += pkt['tso_length']
 
         for pkt in grants.values():
-            if not pkt['tx_node']:
+            if not pkt['tx_node'] or not 'nic' in pkt:
                 continue
             node_stats = nodes[pkt['tx_node']]
             node_stats['homa_grants'] += 1
 
         for pkt in tcp_packets.values():
-            if not pkt['tx_node']:
+            if not pkt['tx_node'] or not 'nic' in pkt:
                 continue
             node_stats = nodes[pkt['tx_node']]
-            if not 'tso_length' in pkt:
-                continue
             length = pkt['tso_length']
             if length > 0:
                 node_stats['tcp_pkts'] += 1
@@ -3136,7 +3091,7 @@ class AnalyzeActivity:
         return num_starts, live_time/total_time, live_integral/total_time
 
     def output(self) -> None:
-        global rpcs, traces
+        global traces
 
         print('\n-------------------')
         print('Analyzer: activity')
@@ -3183,10 +3138,10 @@ class AnalyzeActivity:
             max_rpcs = -1
             max_rpcs_core = -1
             total_rpcs = 0
-            for core, rpcs in self.node_core_rpcs[node].items():
-                total_rpcs += rpcs
-                if rpcs > max_rpcs:
-                    max_rpcs = rpcs
+            for core, num_rpcs in self.node_core_rpcs[node].items():
+                total_rpcs += num_rpcs
+                if num_rpcs > max_rpcs:
+                    max_rpcs = num_rpcs
                     max_rpcs_core = core
 
             elapsed = traces[node]['elapsed_time']
@@ -3908,13 +3863,18 @@ class AnalyzeCoregaps:
 class AnalyzeDelay:
     """
     Prints information about various delays, including delays associated
-    with packets at various stages and delays in waking up threads. With
-    --verbose, prints information about specific instances of long delays.
+    with packets at various stages, delays in waking up threads, and elapsed
+    time spent in homa_recvmsg. With --verbose, prints information about
+    specific instances of long delays. If --plot is specified, plots will be
+    generated for some statistics, such as delays in freeing tx packets and
+    time spent in homa_recvmsg.
     """
 
     def __init__(self, dispatcher: Dispatcher) -> None:
         dispatcher.interest('AnalyzeRpcs')
         dispatcher.interest('AnalyzePackets')
+        dispatcher.interest('AnalyzeIntervals')
+        dispatcher.interest('AnalyzeTcppackets')
 
         # <delay, end time> for gro->softirq handoffs
         self.softirq_wakeups = []
@@ -3938,6 +3898,19 @@ class AnalyzeDelay:
         # <delay, end time, node> for softirq->app handoffs when RPC was queued
         # (for response messages, i.e. on client)
         self.app_queue_rsp_wakeups = []
+
+        # Node -> dictionary: core -> most recent time when homa_recvmsg
+        # was invoked on that core (nonexistent if homa_recvmsg returned
+        # since the last invocation)
+        self.node_core_start = defaultdict(lambda: defaultdict())
+
+        # Node -> list of elapsed times spent in homa_recvmsg calls on that
+        # node when the result was a request message.
+        self.node_request_times = defaultdict(list)
+
+        # Node -> list of elapsed times spent in homa_recvmsg calls on that
+        # node when the result was a response message.
+        self.node_response_times = defaultdict(list)
 
     def init_trace(self, trace: dict[str, Any]) -> None:
         # Target core id -> list of times when gro chose that core but
@@ -3984,6 +3957,21 @@ class AnalyzeDelay:
                 self.app_queue_rsp_wakeups.append([time - self.rpc_queued[id],
                         time, trace['node']])
             del self.rpc_queued[id]
+
+    def tt_recvmsg_start(self, trace: dict[str, Any], t: float, core: int,
+            port: int, pid: int):
+        self.node_core_start[trace['node']][core] = t
+
+    def tt_recvmsg_done(self, trace: dict[str, Any], t: float, core: int,
+            id: int, status: int) -> None:
+        start = self.node_core_start[trace['node']].get(core, None)
+        if start != None:
+            elapsed = t - start
+            if id & 1:
+                self.node_request_times[trace['node']].append(elapsed)
+            else:
+                self.node_response_times[trace['node']].append(elapsed)
+            del self.node_core_start[trace['node']][core]
 
     def print_pkt_delays(self) -> None:
         """
@@ -4110,13 +4098,13 @@ class AnalyzeDelay:
             if not data:
                 print('%-10s      0' % (label))
             else:
-                print('%-10s %6d %6.1f %6.1f %6.1f %6.1f %6.1f %6.1f %6.1f' % (label,
+                print('%-10s %7d %5.1f %6.1f %6.1f %6.1f %6.1f %7.1f %6.1f' % (label,
                     len(data), data[0][0], data[10*len(data)//100][0],
                     data[50*len(data)//100][0], data[90*len(data)//100][0],
                     data[99*len(data)//100][0], data[len(data)-1][0],
                     list_avg(data, 0)))
-        print('\nPhase        Count   Min    P10    P50    P90    P99    Max    Avg')
-        print('-------------------------------------------------------------------------')
+        print('\nPhase        Count   Min    P10    P50    P90    P99     Max    Avg')
+        print('-------------------------------------------------------------------')
         print('Data packets from messages <= %d bytes:' % (short_limit))
         print_pcts(short_to_nic, 'Xmit')
         print_pcts(short_to_gro, 'Net')
@@ -4337,9 +4325,9 @@ class AnalyzeDelay:
         app_queue_rsp = self.app_queue_rsp_wakeups
         app_queue_rsp.sort()
         print('\nDelays in handing off from one core to another:')
-        print('                               Count   Min    P10    P50    '
+        print('                                Count   Min    P10    P50    '
                 'P90    P99    Max    Avg')
-        print('------------------------------------------------------------'
+        print('-------------------------------------------------------------'
                 '------------------------')
 
         def print_percentiles(label: str, data: list[float]):
@@ -4410,9 +4398,9 @@ class AnalyzeDelay:
         qdisc_pacer_to_nic.sort(key = lambda t: t[0])
 
         print('\nDelays related to homa_qdisc:')
-        print('                               Count   Min    P10    P50    '
-                'P90    P99    Max    Avg')
-        print('------------------------------------------------------------'
+        print('                                Count   Min    P10    P50    '
+                'P90    P99     Max    Avg')
+        print('-------------------------------------------------------------'
                 '------------------------')
         for data, label in [[qdisc_defer_delays, 'Time deferred in homa_qdisc'],
                 [qdisc_pacer_to_nic, 'homa_qdisc pacer to NIC']]:
@@ -4420,7 +4408,7 @@ class AnalyzeDelay:
             if num == 0:
                 print('%-30s %6d' % (label, 0))
             else:
-                print('%-30s %6d %5.1f %6.1f %6.1f %6.1f %6.1f %6.1f %6.1f'
+                print('%-30s %6d %5.1f %6.1f %6.1f %6.1f %6.1f %7.1f %6.1f'
                     % (label, num, data[0][0], data[10*num//100][0],
                     data[50*num//100][0], data[90*num//100][0],
                     data[99*num//100][0], data[num-1][0], list_avg(data, 0)))
@@ -4446,12 +4434,223 @@ class AnalyzeDelay:
                         100*i/(num-1) if num > 1 else 100)
         return verbose
 
+    def print_pkts_in_nic(self) -> dict[str, list[float]]:
+        """
+        Print information relating to packets in the possession of the NIC.
+        Returns a dictionary mapping from node name to a list of free_delays
+        for packets transmitted by that node (μsecs).
+        """
+        global intervals, options, packets, tcp_packets
+
+        # Node -> list of free_delays for Homa data packets and TCP packets
+        # transmitted by that node.
+        node_delays = defaultdict(list)
+
+        for pkt in itertools.chain(packets.values(), tcp_packets.values()):
+            if not 'tso_length' in pkt:
+                continue
+            if not 'nic' in pkt or not 'free_tx_skb' in pkt:
+                continue
+            if not 'tx_node' in pkt or not pkt['tx_node']:
+                continue
+            delay = pkt['free_tx_skb'] - pkt['nic']
+            if delay > 0:
+                node_delays[pkt['tx_node']].append(delay)
+
+        def get_dist(values: list[float]) -> str:
+            """
+            Returns a string giving the P50, P90, P99, and maximum values
+            from a list, or blanks if the list is empty.
+            values:   Values to summarize; will be sorted
+            """
+            if not values:
+                return ' '*28
+            values.sort()
+            return '%s%s%s %6.1f' % (print_pctl(values, 500, ' %6.1f'),
+                    print_pctl(values, 900, ' %6.1f'),
+                    print_pctl(values, 990, ' %6.1f'), values[-1])
+
+        print('\nStatistics about packets that have been passed to the NIC '
+                'but not yet returned')
+        print('to the kernel after transmission. Large delays in returning '
+                'packets typically')
+        print('indicate that completion events are not being processed in a '
+                'timely fashion')
+        print('(the core is busy with other SoftIRQ events):')
+        print('Node:     Node that transmitted the packets')
+        print('T50:      Median delay between when the NIC received a packet '
+                'and when the')
+        print('          packet was freed after being returned to Linux '
+                '(μsecs)')
+        print('T90:      Same as T50, except 90th percentile')
+        print('T99:      Same as T50, except 99th percentile')
+        print('TMax:     Largest delay for any packet on this node')
+        print('KB50:     Median Kbytes owned by Node\'s NIC (sampled at the '
+                'end of each')
+        print('          %d μsec interval (see --interval option))'
+                % (options.interval))
+        print('KB90:     90th percentile of Kbytes owned by NIC')
+        print('KB99:     99th percentile of Kbytes owned by NIC')
+        print('KBMax:    Largest Kbytes owned by NIC (at interval ends)')
+        print('\nNode          T50    T90    T99   TMax   KB50   KB90   KB99  '
+                'KBMax')
+        print('-------------------------------------------------------------'
+                '-----')
+        for node in get_sorted_nodes():
+            kbytes = []
+            if intervals != None and node in intervals:
+                for interval in intervals[node]:
+                    kbytes.append(interval['tx_in_nic'] * 1e-3)
+            print(('%-10s%s%s' % (node, get_dist(node_delays[node]),
+                    get_dist(kbytes))).rstrip())
+        return node_delays
+
+    def plot_free_delays(self, node_delays: dict[str, list[float]]) -> None:
+        """
+        Generates a compound plot in the --plot directory, with one
+        complementary CDF (log-scale y-axis) for each node showing the
+        distribution of free_delays for packets transmitted by that node.
+        All of the plots use the same x-axis range so they can be compared
+        easily.
+
+        node_delays:  Node -> list of free_delays for packets transmitted
+                      by that node (μsecs)
+        """
+        global options
+
+        nodes = get_sorted_nodes()
+        x_max = 0
+        for node in nodes:
+            node_delays[node].sort()
+            if node_delays[node]:
+                x_max = max(x_max, node_delays[node][-1])
+        if x_max == 0:
+            x_max = 1
+
+        fig, axes = plt.subplots(nrows=len(nodes), ncols=1, sharex=False,
+                figsize=[8, len(nodes)*2], squeeze=False)
+        for i in range(len(nodes)):
+            node = nodes[i]
+            ax = axes[i][0]
+            ax.set_xlim(0, x_max)
+            ax.set_xlabel('Free Delay (μsecs, %s)' % (node))
+            ax.set_yscale("log")
+            ax.set_ylim(1e-3, 1.0)
+            ax.set_ylabel('Cumulative Fraction')
+            ax.tick_params(top=True, which="both", direction="in", length=5)
+            ax.grid(which="major", axis="y")
+            ax.grid(which="major", axis="x")
+            delays = node_delays[node]
+            if delays:
+                n = len(delays)
+                y = [(n - j) / n for j in range(n)]
+                ax.plot(delays, y, color=color_blue)
+        plt.tight_layout()
+        plt.savefig('%s/delay_free_ccdf.pdf' % (options.plot),
+                bbox_inches='tight')
+
+    def print_recvmsg_delays(self) -> tuple[list[float], list[float]]:
+        """
+        Print statistics about the elapsed time spent in homa_recvmsg.
+        Returns a tuple <request_delays, response_delays>, where each
+        element is a sorted list of the delays across all nodes for
+        calls that returned requests or responses, respectively.
+        """
+
+        # Sort the data and generate aggregated lists for all nodes.
+        nodes = get_sorted_nodes()
+        all_request_times = []
+        all_response_times = []
+        for node in nodes:
+            self.node_request_times[node].sort()
+            self.node_response_times[node].sort()
+            all_request_times += self.node_request_times[node]
+            all_response_times += self.node_response_times[node]
+        all_request_times.sort()
+        all_response_times.sort()
+
+        print('\nStatistics about elapsed time spent in homa_recvmsg (μsecs):')
+        print('Node:      Name of node.')
+        print('ReqCt:     Total number of requests returned by homa_recvmsg.')
+        print('ReqP10:    10th percentile of elapsed times '
+                'when a request was returned.')
+        print('ReqP50:    50th percentile of elapsed times '
+                'when a request was returned.')
+        print('ReqP90:    90th percentile of elapsed times '
+                'when a request was returned.')
+        print('RespCt:    Total number of responses returned by homa_recvmsg.')
+        print('RespP10:   10th percentile of elapsed times '
+                'when a response was returned.')
+        print('RespP50:   50th percentile of elapsed times '
+                'when a response was returned.')
+        print('RespP90:   90th percentile of elapsed times '
+                'when a response was returned.')
+        print('')
+        print('Node        ReqCt ReqP10 ReqP50 ReqP90 RespCt RespP10 RespP50 '
+                'RespP90')
+        for node, req, resp in ([[node, self.node_request_times[node],
+                self.node_response_times[node]] for node in nodes] +
+                [['Total', all_request_times, all_response_times]]):
+            print(' %-10s %5d %6s %6s %6s %6d %7s %7s %7s' % (node, len(req),
+                    print_pctl(req, 100, '%.1f'),
+                    print_pctl(req, 500, '%.1f'),
+                    print_pctl(req, 900, '%.1f'),
+                    len(resp),
+                    print_pctl(resp, 100, '%.1f'),
+                    print_pctl(resp, 500, '%.1f'),
+                    print_pctl(resp, 900, '%.1f')))
+        return all_request_times, all_response_times
+
+    def plot_recvmsg_delays(self, request_delays: list[float],
+            response_delays: list[float]) -> None:
+        """
+        Generate a reverse CDF plot of recvmsg delays in the file
+        delay_recvmsg_ccdf.pdf in the --plot directory.
+        request_delays:    Sorted list of delays for calls that returned
+                           a request.
+        response_delays:   Sorted list of delays for calls that returned
+                           a response.
+        """
+        global options
+
+        fig, ax = plt.subplots(figsize=[8, 4])
+        ax.set_xlabel('homa_recvmsg Delay (μsecs)')
+        ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: '%g' % (x)))
+        ax.set_yscale("log")
+        ax.set_ylim(1e-4, 1.0)
+        ax.set_ylabel('Cumulative Fraction')
+        ax.tick_params(top=True, which="both", direction="in", length=5)
+        ax.grid(which="major", axis="y")
+        ax.grid(which="major", axis="x")
+        for delays, label, color in [
+                [request_delays, 'Requests', color_blue],
+                [response_delays, 'Responses', color_red]]:
+            if delays:
+                n = len(delays)
+                y = [(n - j) / n for j in range(n)]
+                ax.plot(delays, y, color=color, label=label)
+        ax.legend()
+        plt.tight_layout()
+        plt.savefig('%s/delay_recvmsg_ccdf.pdf' % (options.plot),
+                bbox_inches='tight')
+
     def output(self) -> None:
         global options
 
         delay_verbose = self.print_pkt_delays()
         wakeup_verbose = self.print_wakeup_delays()
         qdisc_verbose = self.print_qdisc_delays()
+        node_delays = self.print_pkts_in_nic()
+        if options.plot != None:
+            self.plot_free_delays(node_delays)
+            print('\nSee %s/delay_free_ccdf.pdf for CCDFs of free delays' %
+                    (options.plot))
+        request_delays, response_delays = self.print_recvmsg_delays()
+        if options.plot != None:
+            self.plot_recvmsg_delays(request_delays, response_delays)
+            print('\nSee %s/delay_recvmsg_ccdf.pdf for a CCDF of the elapsed '
+                    'time spent in homa_recvmsg' % (options.plot))
         if options.verbose:
             print('')
             print(delay_verbose, end='')
@@ -4902,10 +5101,12 @@ class AnalyzeGrants:
             if 'sendmsg' in rpc:
                 if id^1 in rpcs:
                     other = rpcs[id^1]
-                    unsched = other['unsched']
                 else:
                     other = {}
-                    unsched = 0
+                if 'unsched' in other:
+                    unsched = other['unsched']
+                else:
+                    unsched = max_unsched
                     if 'out_length' in rpc:
                         if rpc['out_length'] < max_unsched:
                             unsched = rpc['out_length']
@@ -5829,9 +6030,12 @@ class AnalyzeIntervals:
         # grant_softirq: time and offset describe a grant processed by
         #                SoftIRQ on sender.
         # data:          time and offset describe a data packet passed to
-        #                udp_xmit by sender (offset is the byte just after the
+        #                NIC by sender (offset is the byte just after the
         #                last one in the packet).
-        global rpcs
+        # end:           end of the later of the two traces; ensures that
+        #                state after the last real event is recorded through
+        #                the end of each node's trace.
+        global rpcs, traces
 
         events = []
         id = rpc['id']
@@ -5839,16 +6043,18 @@ class AnalyzeIntervals:
         grant_softirq_offset = 0
         data_offset = 1e20
         prev_time = 0
+        tx_end = 0
         if id^1 in rpcs:
             tx_rpc = rpcs[id^1]
             tx_node = tx_rpc['node']
+            tx_end = traces[tx_node]['last_time']
             for grant in tx_rpc['softirq_grant_pkts']:
                 events.append([grant['softirq'], 'grant_softirq',
                         grant['offset']])
-            for pkt in tx_rpc['send_data_pkts']:
-                if 'xmit2' in pkt and 'tso_length' in pkt:
+            for pkt in tx_rpc['nic_data_pkts']:
+                if 'tso_length' in pkt:
                     offset = pkt['offset']
-                    events.append([pkt['xmit2'], 'data',
+                    events.append([pkt['nic'], 'data',
                             offset + pkt['tso_length']])
                     if offset < data_offset:
                         # Computes initial data_offset, for cases where initial
@@ -5856,18 +6062,22 @@ class AnalyzeIntervals:
                         data_offset = offset
 
         node = rpc['node']
+        rx_end = traces[node]['last_time']
         for grant in rpc['send_grant_pkts']:
             events.append([grant['xmit'], 'grant_xmit', grant['offset']])
         if not events:
             return
+        events.append([max(rx_end, tx_end), 'end', 0])
 
         for t, event, offset in sorted(events, key=lambda t : t[0]):
             if grant_xmit_offset > data_offset:
-                add_to_intervals(node, prev_time, t, 'rx_granted',
+                add_to_intervals(node, prev_time, min(t, rx_end), 'rx_granted',
                                     grant_xmit_offset - data_offset)
             if grant_softirq_offset > data_offset:
-                add_to_intervals(tx_node, prev_time, t, 'tx_grant_avl',
+                tx_t = min(t, tx_end)
+                add_to_intervals(tx_node, prev_time, tx_t, 'tx_grant_avl',
                                     grant_softirq_offset - data_offset)
+                add_to_intervals(tx_node, prev_time, tx_t, 'tx_grants', 1)
             if event == 'grant_xmit':
                 if offset > grant_xmit_offset:
                     grant_xmit_offset = offset
@@ -5877,6 +6087,8 @@ class AnalyzeIntervals:
             elif event == 'data':
                 if offset > data_offset:
                     data_offset = offset
+            elif event == 'end':
+                break
             else:
                 raise Exception('Unknown event type %s in add_grant_info' % (
                     event))
@@ -6158,7 +6370,10 @@ class AnalyzeIntervals:
 
             # rx_grantable
             in_length = rpc['in_length']
-            if rpc['send_grant_pkts'] or rpc['unsched'] == 0:
+            if rpc['send_grant_pkts'] or (('unsched' in rpc) and
+                    (in_length != None) and (in_length > rpc['unsched']) or
+                    (('granted' in rpc) and (in_length != None) and
+                    (rpc['granted'] < in_length))):
                 start = traces[rpc['node']]['first_time']
                 if rpc['softirq_data_pkts']:
                     start = rpc['softirq_data_pkts'][0]['softirq']
@@ -9202,11 +9417,6 @@ class AnalyzePackets:
 
     def __init__(self, dispatcher: Dispatcher) -> None:
         dispatcher.interest('AnalyzeRpcs')
-
-        # offset -> Largest length that has occurred for that offset in a
-        # TSO packet.  Used to compute tso_offset field if it is
-        # missing
-        self.tso_lengths = defaultdict(lambda : -1)
         return
 
     def init_trace(self, trace: dict[str, Any]) -> None:
@@ -9303,8 +9513,6 @@ class AnalyzePackets:
         global packets
         p = packets[pkt_id(id, offset)]
         if not p['retransmits']:
-            if length > self.tso_lengths[offset]:
-                self.tso_lengths[offset] = length
             p['tso_length'] = length
         else:
             p['retransmits'][-1]['tso_length'] = length
@@ -9391,8 +9599,14 @@ class AnalyzePackets:
         global packets, rpcs, grants
         sync_error_printed = False
 
+        # (offset, msg_length) -> length of the TSO packet starting at
+        # offset in messages of length msg_length (the TSO layout of a
+        # message depends on its length). Used to fill in missing
+        # tso_length fields.
+        tso_lengths = {}
+
+        # First pass: fill in tso_lengths and any field values needed for that.
         missing_rpc = {}
-        new_pkts = []
         for pkt in packets.values():
             id = pkt['id']
             if id in rpcs:
@@ -9407,6 +9621,14 @@ class AnalyzePackets:
                     rx_rpc = rpcs[id^1]
                     if rx_rpc['in_length'] != None:
                         pkt['msg_length'] = rx_rpc['in_length']
+            if 'tso_length' in pkt and pkt['msg_length'] != None:
+                tso_lengths[(pkt['offset'], pkt['msg_length'])] = (
+                        pkt['tso_length'])
+
+        # Second pass: deduce other field values for packets.
+        new_pkts = []
+        for pkt in packets.values():
+            id = pkt['id']
             pkt['length'] = get_recv_length(pkt['offset'], pkt['msg_length'])
             if ('xmit' in pkt) and ('gro' in pkt) and (
                     (pkt['gro'] - pkt['xmit']) < -5.0):
@@ -9418,14 +9640,9 @@ class AnalyzePackets:
                     sync_error_printed = True
 
             if not 'tso_length' in pkt:
-                offset = pkt['offset']
-                if offset in self.tso_lengths:
-                    tso_length = self.tso_lengths[offset]
-                    msg_length = pkt['msg_length']
-                    if (msg_length != None) and ((offset + tso_length) > msg_length):
-                        pkt['tso_length'] = msg_length - offset
-                    else:
-                        pkt['tso_length'] = tso_length
+                key = (pkt['offset'], pkt['msg_length'])
+                if key in tso_lengths:
+                    pkt['tso_length'] = tso_lengths[key]
 
             if not 'tx_node' in pkt:
                 pkt['tx_node'] = get_rpc_node(id)
@@ -9870,7 +10087,8 @@ class AnalyzeQbytes:
                     elif pkt_type == 'data':
                         rpc = rpcs[pkt['id']^1]
                         length = pkt['length'] + data_hdr_length
-                        if rpc['unsched'] != 0:
+                        if ('unsched' in rpc and
+                                pkt['offset'] < rpc['unsched']):
                             add_to_intervals(rx_node, q_start, gro,
                                     'q_homa_unsched', length)
                         else:
@@ -10442,6 +10660,13 @@ class AnalyzeRpcs:
         global rpcs
         rpcs[id]['copy_in_done'] = t
 
+    def tt_unsched(self, trace: dict[str, Any], t: float, core: int, id: int,
+            num_bytes: int) -> None:
+        global rpcs, max_unsched
+        rpcs[id]['unsched'] = num_bytes
+        if num_bytes > max_unsched:
+            max_unsched = num_bytes
+
     def tt_rpc_end(self, trace: dict[str, Any], t: float, core: int, id: int,
             port: int) -> None:
         global rpcs
@@ -10477,41 +10702,11 @@ class AnalyzeRpcs:
         rpc['out_length'] = length
         rpc['sent'] = sent
 
-    def tt_send_start(self, trace: dict[str, Any], t: float, core: int,
-            id: int, msg_length: int, daddr, dport: int) -> None:
-        global rpcs
-        rpc = rpcs[id]
-        rpc['start_msg_xmit'].append(t)
-
-    def tt_nic_start(self, trace: dict[str, Any], t: float, core: int,
-            peer: str, id: int, msg_length: int, tx_queue) -> None:
-        global rpcs
-        rpc = rpcs[id]
-        rpc['start_msg_nic'].append(t)
-
-    def tt_free_start(self, trace: dict[str, Any], t: float, core: int,
-            id: int, qid: int) -> None:
-        global rpcs
-        rpc = rpcs[id]
-        rpc['start_msg_free'].append(t)
-
-    def tt_gro_start(self, trace: dict[str, Any], t: float, core: int,
-            peer: str, id: int, msg_length: int) -> None:
-        global rpcs
-        rpc = rpcs[id]
-        rpc['start_msg_gro'].append(t)
-
-    def tt_softirq_start(self, trace: dict[str, Any], t: float, core: int,
-            id: int, msg_length: int) -> None:
-        global rpcs
-        rpc = rpcs[id]
-        rpc['start_msg_softirq'].append(t)
-
     def analyze(self) -> None:
         """
         Fill in various additional information related to RPCs
         """
-        global rpcs, traces, ip_to_node, max_unsched
+        global rpcs, traces, ip_to_node
 
         for id, rpc in rpcs.items():
             peer_id = id ^ 1
@@ -10555,12 +10750,6 @@ class AnalyzeRpcs:
                     sender = rpcs[sender_id]
                     if 'out_length' in sender:
                         rpc['in_length'] = sender['out_length']
-            rpc['unsched'] = 0
-            if (not rpc['start_msg_softirq'] and not rpc['send_grant_pkts'] and
-                    rpc['in_length'] and rpc['gro_data_pkts']):
-                rpc['unsched'] = rpc['in_length']
-                if rpc['unsched'] > max_unsched:
-                    max_unsched = rpc['unsched']
 
     def output(self) -> None:
         global rpcs, options
@@ -11037,7 +11226,7 @@ class AnalyzeRx:
                     'the interval\n')
             f.write('# Granted:    KB of grants that have been sent, but for '
                     'which corresponding\n')
-            f.write('#             data packets have not been transmitted by '
+            f.write('#             data packets have not been passed to NIC by '
                     'the peer\n')
             f.write('# IP:         KB of data that have been passed to '
                     'udp_xmit on sender but\n')
@@ -11238,7 +11427,7 @@ class AnalyzeRxsnapshot:
 
     def __init__(self, dispatcher: Dispatcher) -> None:
         global options
-        require_options('snapshot', 'time', 'node')
+        require_options('rxsnapshot', 'time', 'node')
         dispatcher.interest('AnalyzeRpcs')
         dispatcher.interest('AnalyzePackets')
 
@@ -11261,7 +11450,8 @@ class AnalyzeRxsnapshot:
                            in order of offset
         grants:            List of all the grant packets in this RPC,
                            sorted in order of offset
-        unsched:           Number of bytes of unscheduled incoming data
+        unsched:           Number of bytes of unscheduled incoming data,
+                           or 0 if unknown
         min_time:          Lowest "interesting" time seen in any packet
                            for this RPC
         lost:              Number of packets that appear to have been lost
@@ -11311,7 +11501,8 @@ class AnalyzeRxsnapshot:
                 'pre_grant_xmit': 0, 'post_grant_xmit': 1e20,
                 'pre_grant_gro': 0, 'post_grant_gro': 1e20,
                 'pre_grant_softirq': 0, 'post_grant_softirq': 1e20,
-                'lost': 0, 'min_time': 1e20, 'cur_prio': -1
+                'lost': 0, 'min_time': 1e20, 'unsched': max_unsched,
+                'cur_prio': -1
         })
 
         def check_live(tx_id: int, node: str, t: float, receive: bool) -> bool:
@@ -11440,8 +11631,10 @@ class AnalyzeRxsnapshot:
 
             # Deduce missing grant fields where possible.
             next_stage = 0
-            unsched = rx_rpc['unsched']
-            live_rpc['unsched'] = unsched
+            unsched = 0
+            if 'unsched' in rx_rpc:
+                unsched = rx_rpc['unsched']
+                live_rpc['unsched'] = unsched
             if 'granted' in rx_rpc and live_rpc['post_grant_softirq'] >= 1e19:
                 live_rpc['post_grant_softirq'] = rx_rpc['granted']
             if (unsched > 0 and live_rpc['pre_xmit'] > unsched and
@@ -11631,7 +11824,7 @@ class AnalyzeRxsnapshot:
                 (len(live_rpcs)))
         print('Id:        RPC identifier on the receiver side')
         print('Peer:      Sending node')
-        print('Start:     Time first packet for message received in SoftIRQ')
+        print('Start:     Time first data packet received in SoftIRQ')
         print('Length:    Length of incoming message, if known')
         print('Gxmit:     Highest offset for which grant has been passed '
                 'to udp_xmit')
@@ -11651,11 +11844,7 @@ class AnalyzeRxsnapshot:
                 'processed by SoftIRQ')
         print('Copied:    Offset just after last data byte that has been '
                 'copied to user space')
-        print('Incoming:  Bytes that will arrive in the future without needing '
-                'additional')
-        print('           grants (GXmit - SoftIRQ for scheduled messages, '
-                'Length - SoftIRQ')
-        print('           for unscheduled)')
+        print('Incoming:  Gxmit - SoftIrq')
         print('Gaps:      Bytes in packets with offset < SoftIRQ that have '
                 'not yet')
         print('           been processed by SoftIRQ')
@@ -11701,9 +11890,7 @@ class AnalyzeRxsnapshot:
                 remaining = rx_rpc['in_length'] - received
             else:
                 remaining = ''
-            if rx_rpc['start_msg_softirq']:
-                start = '%.3f' % (rx_rpc['start_msg_softirq'][0])
-            elif rx_rpc['softirq_data_pkts']:
+            if rx_rpc['softirq_data_pkts']:
                 start = '%.3f' % (rx_rpc['softirq_data_pkts'][0]['softirq'])
             else:
                 start = ''
@@ -12041,6 +12228,208 @@ class AnalyzeSmis:
         for smi in sorted(self.smis, key=lambda t : t[0]):
             start, end, node = smi
             print('%9.3f  %9.3f  %6.1f  %s' % (start, end, end - start, node))
+
+#------------------------------------------------
+# Analyzer: snapshot
+#------------------------------------------------
+class AnalyzeSnapshot:
+    """
+    Print out overall information about all of the live messages in the
+    cluster at a given point in time, including allocation of grants
+    across nodes.
+    """
+
+    def __init__(self, dispatcher: Dispatcher) -> None:
+        dispatcher.interest('AnalyzePackets')
+        dispatcher.interest('AnalyzeRpcs')
+        require_options('snapshot', 'time')
+
+    def output(self) -> None:
+        global packets, rpcs, options, traces, ip_to_node
+
+        # Node -> dict:
+        # live_tx_msgs:     Number of outgoing messages from this node that
+        #                   are live at the reference time.
+        # live_rx_msgs:     Number of incoming messages to this node that
+        #                   are live at the reference time.
+        # known_tx_msgs:    Number of outgoing messages for which at least
+        #                   one data packet has reached the receiver (can
+        #                   be inferred if receiver has sent grant).
+        # known_rx_msgs:    Number of incoming messages for which node has
+        #                   received at least one data packet (can be
+        #                   inferred if node has sent grant).
+        # tx_grants:        Number of outgoing messages with tx bytes that
+        #                   have been granted but not passed to NIC.
+        # tx_grant_bytes:   Total number of bytes granted but not passed to
+        #                   NIC, considering only messages in tx_grants.
+        # rx_grant_nodes:   List of node names for peers to which this node
+        #                   has outstanding grants for rx messages ('??' for
+        #                   unknown peers).
+        # rx_incoming:      Total number of incoming bytes (granted but not
+        #                   yet received) at the reference time, considering
+        #                   only messages for which a grant has been sent.
+        # tx_bytes:         Number of message bytes that have been transmitted
+        #                   by this node in the last 100 μsecs.
+        # rx_bytes:         Number of message bytes that have been received by
+        #                   this node in the last 100 μsecs.
+        # qdisc_bytes:      Bytes in tx_grant_bytes that are queued in
+        #                   homa_qdisc at the reference time (may exceed
+        #                   tx_grant_bytes if a packet extends beyond granted).
+        node_info = defaultdict(lambda: {'live_tx_msgs': 0, 'live_rx_msgs': 0,
+                'known_tx_msgs': 0, 'known_rx_msgs': 0, 'tx_grants': 0,
+                'tx_grant_bytes': 0, 'rx_grant_nodes': [], 'rx_incoming': 0,
+                'tx_bytes': 0, 'rx_bytes': 0, 'qdisc_bytes': 0})
+
+        # Collect data from RPCs.
+        for rpc in rpcs.values():
+            info = node_info[rpc['node']]
+
+            # Collect information about the rx side of rpc.
+            if 'rx_live' in rpc:
+                start, end = rpc['rx_live']
+                if end >= options.time and start < options.time:
+                    info['live_rx_msgs'] += 1
+
+                    rx_grant = 0
+                    for grant in rpc['send_grant_pkts']:
+                        if (grant['xmit'] < options.time and
+                                grant['offset'] > rx_grant):
+                            rx_grant = grant['offset']
+                    rx_offset = 0
+                    known = 0
+                    for pkt in rpc['softirq_data_pkts']:
+                        if pkt['softirq'] >= options.time:
+                            break
+                        tmp = pkt['offset'] + pkt['length']
+                        if tmp > rx_offset:
+                            rx_offset = tmp
+                        known = 1
+                    if rx_grant > rx_offset:
+                        if 'peer' in rpc:
+                            tx_node = ip_to_node.get(rpc['peer'], '??')
+                        else:
+                            tx_node = '??'
+                        info['rx_grant_nodes'].append(tx_node)
+                        info['rx_incoming'] += rx_grant - rx_offset
+                    if rx_grant > 0:
+                        known = 1
+                    info['known_rx_msgs'] += known
+
+            # Collect information about the tx side of rpc.
+            if 'tx_live' in rpc:
+                start, end = rpc['tx_live']
+                if end >= options.time and start < options.time:
+                    info['live_tx_msgs'] += 1
+
+                    tx_grant = 0
+                    for grant in rpc['softirq_grant_pkts']:
+                        if (grant['softirq'] < options.time and
+                                grant['offset'] > tx_grant):
+                            tx_grant = grant['offset']
+                    tx_offset = 0
+                    known = 0
+                    for pkt in rpc['send_data_pkts']:
+                        if pkt['xmit'] >= options.time:
+                            break
+                        if 'nic' in pkt and pkt['nic'] < options.time:
+                            tmp = pkt['offset'] + pkt['tso_length']
+                            if tmp > tx_offset:
+                                tx_offset = tmp
+                        elif tx_grant > 0:
+                            info['qdisc_bytes'] += pkt['tso_length']
+                        if 'softirq' in pkt and pkt['softirq'] < options.time:
+                            known = 1
+                    if tx_grant > tx_offset:
+                        info['tx_grants'] += 1
+                        info['tx_grant_bytes'] += tx_grant - tx_offset
+                    if tx_grant > 0:
+                        known = 1
+                    if not known:
+                        rx_id = rpc['id']^1
+                        if rx_id in rpcs:
+                            rx_rpc = rpcs[rx_id]
+                            if (rx_rpc['send_grant_pkts'] and
+                                    rx_rpc['send_grant_pkts'][0]['xmit'] <
+                                    options.time):
+                                known = 1
+                            if (rx_rpc['softirq_data_pkts'] and
+                                    rx_rpc['softirq_data_pkts'][0]['softirq'] <
+                                    options.time):
+                                known = 1
+                    info['known_tx_msgs'] += known
+
+        # Collect data from packets.
+        for pkt in packets.values():
+            if ('softirq' in pkt and pkt['softirq'] >= options.time - 100 and
+                    pkt['softirq'] < options.time):
+                node_info[pkt['rx_node']]['rx_bytes'] += pkt['length']
+            if ('tso_length' in pkt and 'nic' in pkt and
+                    pkt['nic'] >= options.time - 100 and
+                    pkt['nic'] < options.time):
+                node_info[pkt['tx_node']]['tx_bytes'] += pkt['tso_length']
+
+        print('\n----------------')
+        print('Analyzer: snapshot')
+        print('----------------')
+        print('Information about messages that are live (to/from all nodes) at')
+        print('time %.1f.' % (options.time))
+        print('Node:     Node name')
+        print('TxLive:   Number of live tx messages at reference time')
+        print('TxKnown:  Number of live tx messages for which at least one '
+                'packet has')
+        print('          been received by the reference time')
+        print('TxGrt:    Number of tx messages with bytes that have been '
+                'explicitly granted')
+        print('          but not yet passed to NIC at reference time')
+        print('TxGKB:    KB of data that have been explicitly granted but not '
+                'yet passed to')
+        print('          NIC, as of the reference time')
+        print('TxQdisc:  KB of TxGKB that is deferred in homa_qdisc; may '
+                'exceed TxGKB')
+        print('          if a packet extends past the grant')
+        print('TxGbps:   Rate of bytes passed to NIC in 100 μsec preceding '
+                'reference time')
+        print('RxLive:   Number of live rx messages at reference time')
+        print('RxKnown:  Number of rx messages for which at least one data '
+                'packet was')
+        print('          received by the reference time')
+        print('RxGrt:    Number of rx messages with outstanding grants at '
+                'reference time')
+        print('RxInc:    KB of incoming (granted but not received) data in '
+                'messages in')
+        print('          RxGrt, as of reference time')
+        print('RxGbps:   Rate of bytes received by SoftIRQ in 100 μsec '
+                'preceding reference time')
+        print('')
+        print('Node      TxLive TxKnown TxGrt TxGKB TxQdisc TxGbps ', end='')
+        print('RxLive RxKnown RxGrt RxInc RxGbps')
+        for node in get_sorted_nodes():
+            if not node in node_info:
+                continue
+            info = node_info[node]
+            print(' %-10s %4d   %5d %5d %5.0f   %5.0f %6.2f  ' % (node,
+                    info['live_tx_msgs'],
+                    info['known_tx_msgs'],
+                    info['tx_grants'],
+                    info['tx_grant_bytes'] * 1e-3,
+                    info['qdisc_bytes'] * 1e-3,
+                    info['tx_bytes'] * 8 / 100000.0), end='')
+            print('%5d   %5d %5d %5.0f %6.2f' % (info['live_rx_msgs'],
+                    info['known_rx_msgs'],
+                    len(info['rx_grant_nodes']),
+                    info['rx_incoming'] * 1e-3,
+                    info['rx_bytes'] * 8 / 100000.0))
+
+        print('\nFor each node, the peer names for all incoming messages with '
+                'outstanding grants:')
+        print('')
+        print('Node        RPC Peers')
+        for node in get_sorted_nodes():
+            if not node in node_info:
+                continue
+            info = node_info[node]
+            print(' %-10s %s' % (node,
+                    ' '.join(sort_nodes(info['rx_grant_nodes']))))
 
 #------------------------------------------------
 # Analyzer: sockqs
@@ -13813,20 +14202,16 @@ class AnalyzeTimeline:
         self.client_msgs = {
             'first_data_xmit':        'first request packet to IP',
             'first_data_nic':         'first request packet to NIC',
-            'start_msg_xmit':         'start_msg to IP',
-            'start_msg_nic':          'start_msg to NIC',
             'first_grant_softirq':    'softirq gets first grant',
             'last_data_nic':          'last request packet to NIC',
             'first_gro':              'gro gets first response packet',
             'first_softirq':          'softirq gets first response pkt',
-            'start_msg_gro':          'gro gets start_msg packet',
-            'start_msg_softirq':      'softrirq gets start_msg packet',
             'first_grant_xmit':       'first grant to IP',
             'first_grant_nic':        'first grant to NIC',
             'last_gro':               'gro gets last response packet',
             'recvmsg_done':           'homa_recvmsg returns response',
-            'copy_out_start':         'finished copying to user space',
-            'copy_out_done':          'started copying to user space',
+            'copy_out_start':         'started copying to user space',
+            'copy_out_done':          'finished copying to user space',
             'copy_in_done':           'finished copying req into pkts',
         }
 
@@ -13835,6 +14220,7 @@ class AnalyzeTimeline:
         self.server_msgs['first_gro'] =       'gro gets first request packet'
         self.server_msgs['first_softirq'] =   'softirq gets first request pkt'
         self.server_msgs['last_gro'] =        'gro gets last request packet'
+        self.server_msgs['recvmsg_done'] =    'homa_recvmsg returns request'
         self.server_msgs['sendmsg_response'] ='homa_sendmsg response'
         self.server_msgs['first_data_xmit'] = 'first response packet to IP'
         self.server_msgs['first_data_nic'] =  'first response packet to NIC'
@@ -13842,41 +14228,72 @@ class AnalyzeTimeline:
 
         return
 
+    def add_pkt_event(self, events: list[list[Any]], event: str,
+            pkts: list[dict[str, Any]], index: int, field: str) -> None:
+        """
+        Adds an event to a list of events if the necessary information is
+        available (it may be missing, e.g., if NIC events weren't traced).
+        events:  List of <event, time> tuples (see get_events); the new
+                 event is appended here.
+        event:   Name of the event to add.
+        pkts:    List of packets (e.g. an RPC's send_data_pkts).
+        index:   Index in pkts of the packet whose time is desired
+                 (e.g. 0 for the first packet or -1 for the last).
+        field:   Name of the field in the packet that holds the event
+                 time (e.g. 'nic').
+        """
+
+        if pkts and field in pkts[index]:
+            events.append([event, pkts[index][field]])
+
+    def add_rpc_event(self, events: list[list[Any]], event: str,
+            rpc: dict[str, Any], field: str) -> None:
+        """
+        Adds an event to a list of events if the RPC contains the
+        necessary information.
+        events:  List of <event, time> tuples (see get_events); the new
+                 event is appended here.
+        event:   Name of the event to add.
+        rpc:     RPC that may contain information about the event.
+        field:   Name of the field in rpc that holds the event time.
+        """
+
+        if field in rpc:
+            events.append([event, rpc[field]])
+
     def get_events(self, rpc: dict[str, Any]) -> list[list[Any]]:
         """
         Extracts from rpc all relevaent events for one side of an RPC (can
         be either client or server); returns a list of <event, time> tuples
         where event is an event name and time is the absolute time when
-        that event occurred.
+        that event occurred. Events for which no information is available
+        are omitted.
         """
 
         result = []
-        result.append(['first_data_xmit', rpc['send_data_pkts'][0]['xmit']])
-        result.append(['first_data_nic', rpc['send_data_pkts'][0]['nic']])
-        if rpc['start_msg_xmit']:
-            result.append(['start_msg_xmit', rpc['start_msg_xmit'][0]])
-        if rpc['start_msg_nic']:
-            result.append(['start_msg_nic', rpc['start_msg_nic'][0]])
-        if rpc['softirq_grant_pkts']:
-            result.append(['first_grant_softirq',
-                    rpc['softirq_grant_pkts'][0]['softirq']])
-        result.append(['last_data_nic', rpc['send_data_pkts'][-1]['nic']])
-        if rpc['start_msg_gro']:
-            result.append(['start_msg_gro', rpc['start_msg_gro'][0]])
-        if rpc['start_msg_softirq']:
-            result.append(['start_msg_softirq', rpc['start_msg_softirq'][0]])
-        result.append(['first_gro', rpc['gro_data_pkts'][0]['gro']])
-        result.append(['first_softirq',
-                rpc['softirq_data_pkts'][0]['softirq']])
-        if rpc['send_grant_pkts']:
-            result.append(['first_grant_xmit', rpc['send_grant_pkts'][0]['xmit']])
-            result.append(['first_grant_nic', rpc['send_grant_pkts'][0]['nic']])
-        result.append(['last_gro', rpc['gro_data_pkts'][-1]['gro']])
-        result.append(['recvmsg_done', rpc['recvmsg_done']])
+        self.add_pkt_event(result, 'first_data_xmit', rpc['send_data_pkts'],
+                0, 'xmit')
+        self.add_pkt_event(result, 'first_data_nic', rpc['send_data_pkts'],
+                0, 'nic')
+        self.add_pkt_event(result, 'first_grant_softirq',
+                rpc['softirq_grant_pkts'], 0, 'softirq')
+        self.add_pkt_event(result, 'last_data_nic', rpc['send_data_pkts'],
+                -1, 'nic')
+        self.add_pkt_event(result, 'first_gro', rpc['gro_data_pkts'], 0,
+                'gro')
+        self.add_pkt_event(result, 'first_softirq', rpc['softirq_data_pkts'],
+                0, 'softirq')
+        self.add_pkt_event(result, 'first_grant_xmit', rpc['send_grant_pkts'],
+                0, 'xmit')
+        self.add_pkt_event(result, 'first_grant_nic', rpc['send_grant_pkts'],
+                0, 'nic')
+        self.add_pkt_event(result, 'last_gro', rpc['gro_data_pkts'], -1,
+                'gro')
+        self.add_rpc_event(result, 'recvmsg_done', rpc, 'recvmsg_done')
 
         # Handle events that are unique to the server side
         if rpc['id'] & 1:
-            result.append(['sendmsg_response', rpc['sendmsg']])
+            self.add_rpc_event(result, 'sendmsg_response', rpc, 'sendmsg')
 
         return result
 
@@ -13887,9 +14304,9 @@ class AnalyzeTimeline:
         """
 
         result = []
-        result.append(['copy_in_done', rpc['copy_in_done']])
-        result.append(['copy_out_start', rpc['copy_out_start']])
-        result.append(['copy_out_done', rpc['copy_out_done']])
+        self.add_rpc_event(result, 'copy_in_done', rpc, 'copy_in_done')
+        self.add_rpc_event(result, 'copy_out_start', rpc, 'copy_out_start')
+        self.add_rpc_event(result, 'copy_out_done', rpc, 'copy_out_done')
         return result
 
     def accumulate_times(self, events: list[list[Any]], start: float,
@@ -13977,6 +14394,11 @@ class AnalyzeTimeline:
             if ((not crpc['gro_data_pkts']) or
                     (crpc['gro_data_pkts'][0]['offset'] != 0) or
                     (not crpc['send_data_pkts'])):
+                continue
+            if ((not 'sendmsg' in srpc) or (not 'recvmsg_done' in srpc) or
+                    (not srpc['gro_data_pkts']) or
+                    (srpc['gro_data_pkts'][0]['offset'] != 0) or
+                    (not srpc['send_data_pkts'])):
                 continue
             num_rpcs += 1
             start = crpc['sendmsg']
@@ -14131,7 +14553,7 @@ class AnalyzeTorqs:
             if pkt['type'] == 'data':
                 got_homa = True
                 rpc = rpcs[pkt['id']]
-                if pkt['offset'] < rpc['unsched']:
+                if 'unsched' in rpc and pkt['offset'] < rpc['unsched']:
                     unsched = bytes
             tcp = 0
             if pkt['type'] == 'tcp':
@@ -14275,7 +14697,47 @@ class AnalyzeTxintervals:
             print('--data option wasn\'t specified, so no output generated.')
             return
         print('See data files txintervals_*.dat in %s\n' % (options.data))
-        print('Average transmit throughput:')
+
+        print('Averages across all intervals for each node:')
+        print('Node:        Name of node')
+        print('Gbps:        Average rate of data passed to NIC')
+        print('Reqs:        Average number of request messages that have been '
+                'started but not')
+        print('             fully transmitted')
+        print('Resps:       Average number of response messages that have been '
+                'started but not')
+        print('             fully transmitted')
+        print('QDisc:       Average KB of data in homa_qdisc')
+        print('NQEst:       Average estimated NIC queue length, measured in '
+                'μsecs to xmit')
+        print('             (assumes the NIC can transmit at %.1f Gbps '
+                '(--gbps option))' % (options.gbps))
+        print('InNic:       Average KB of data that have been queued for the '
+                'NIC but whose')
+        print('             packets have not yet been returned after '
+                'transmission')
+        print('NicRx:       Average KB of data still in the NIC\'s possession '
+                    'whose packets')
+        print('             haven\'t been returned after transmission even '
+                'though the data')
+        print('            data has been received by the destination')
+        print('GXmit:       Average KB of grants that have been sent by peer '
+                    'but not yet')
+        print('             received by GRO')
+        print('GGro:        Average KB of grants that have been received by '
+                'GRO but not')
+        print('             yet received by SoftIRQ')
+        print('TxGrt:       Average number of tx messages with bytes that have '
+                    'been granted')
+        print('             but not yet passed to NIC')
+        print('GAvail:      Average KB of grants received by SoftIRQ but '
+                    'data hasn\'t')
+        print('             been passed to NIC yet')
+        print('GNew:        Average KB of new grants received by SoftIRQ '
+                    'during the interval')
+
+        print('\nNode        Gbps  Reqs  Resps  QDisc  NQEst  InNic ', end='')
+        print('NicRx GXmit  GGro TxGrt GAvail  Gnew')
 
         if options.tx_qid != None:
             qid_msg = ' (considers only transmit queue %d)' % (options.tx_qid)
@@ -14348,16 +14810,19 @@ class AnalyzeTxintervals:
             f.write('# GGro:       KB of grants that have been received by GRO '
                     'but not yet\n')
             f.write('#             received by SoftIRQ\n')
+            f.write('# TxGrt:      Number of tx messages with bytes that have '
+                    'been granted\n')
+            f.write('#             but not yet passed to NIC\n')
             f.write('# GAvail:     KB of grants that have been received by '
                     'SoftIRQ but data hasn\'t\n')
-            f.write('#             been transmitted yet\n')
+            f.write('#             been passed to NIC yet\n')
             f.write('# GNew:       KB of new grants received by SoftIRQ '
                     'during the interval\n')
 
             f.write('\n#   Time   Gbps  TxKB  RPCs   Reqs  Resps')
             f.write(' Pkts Qdisc NicKB NQEst InNic NicRx FreeKB')
             f.write('  MinFr  MaxFr  MinGF  MaxGF')
-            f.write(' GXmit  GGro GAvail   GNew\n')
+            f.write(' GXmit  GGro TxGrt GAvail   GNew\n')
             total = 0
             for interval in intervals[node]:
                 if not 'tx_bytes' in interval:
@@ -14389,13 +14854,31 @@ class AnalyzeTxintervals:
                 max_gro_free = '%.1f' % v if v != None else ''
                 f.write(' %6s %6s %6s %6s' % (min_free, max_free, min_gro_free,
                         max_gro_free))
-                f.write(' %5.0f %5.0f  %5.0f %5.0f\n'
+                f.write(' %5.0f %5.0f %5.0f  %5.0f  %5.0f\n'
                         % (interval['tx_grant_xmit'] * 1e-3,
                         interval['tx_grant_gro'] * 1e-3,
+                        interval['tx_grants'],
                         interval['tx_grant_avl'] * 1e-3,
                         interval['tx_new_grants'] * 1e-3))
             f.close()
-            print('%-10s %6.1f Gbps' % (node, total/len(intervals[node])))
+
+            # Print summary information for the node
+            gbps = interval_avg(node, 'tx_nic_bytes') * 8 / (options.interval *
+                    1000)
+            print(' %-10s %4.1f %5.1f  %5.1f %6.1f  %5.2f  %5.1f ' % (
+                    node, gbps,
+                    interval_avg(node, 'tx_live_req'),
+                    interval_avg(node, 'tx_live_resp'),
+                    interval_avg(node, 'tx_qdisc') * 1e-3,
+                    interval_avg(node, 'tx_q') * 8 / (options.gbps * 1000),
+                    interval_avg(node, 'tx_in_nic') * 1e-3), end='')
+            print('%5.1f %5.1f %5.1f %5.1f  %5.1f %5.1f' % (
+                    interval_avg(node, 'tx_nic_rx') * 1e-3,
+                    interval_avg(node, 'tx_grant_xmit') * 1e-3,
+                    interval_avg(node, 'tx_grant_gro') * 1e-3,
+                    interval_avg(node, 'tx_grants'),
+                    interval_avg(node, 'tx_grant_avl') * 1e-3,
+                    interval_avg(node, 'tx_new_grants') * 1e-3))
 
 #------------------------------------------------
 # Analyzer: txpkts

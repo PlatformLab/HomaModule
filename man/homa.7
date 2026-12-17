@@ -477,6 +477,27 @@ the packet(s) and into the buffer memory for the message.
 The incoming message has been received successully and has been copied
 to buffer memory; it is currently queued waiting for a thread to invoke
 .BR recvmsg .
+.SH RELEASING RECEIVE BUFFERS
+Receive buffers returned by
+.B recvmsg
+are normally reuturned using subsequent
+.B recvmsg
+kernel calls. However, they can also be returned by invoking
+.B ioctl
+with the
+.B HOMAIOCRELEASE
+operation and a pointer to a
+.B homa_recvmsg_args
+struct. The
+.B num_bpages
+and
+.B bpage_offsets
+fields within the struct describe the bpages to release, just as for
+.BR recvmsg
+(see Homa's
+.BR recvmsg (2)
+man page for details). Other fields in the struct are ignored, except
+that any reserved fields must be zero.
 .SH SHUTDOWN
 .PP
 The
@@ -487,7 +508,7 @@ argument and disables the socket,
 so that it may no longer be used for either sending or receiving messages.
 If any threads are blocked waiting on the socket, they will be unblocked
 and their current operations will fail with an
-.I errno
+.B errno
 value of
 .BR ESHUTDOWN .
 .SH SYSCTL PARAMETERS
@@ -610,6 +631,13 @@ will be allocated to Homa; the remainder will be allocated to TCP.
 An integer value specifying the bandwidth of this machine's uplink to
 the top-of-rack switch, in units of 1e06 bits per second.
 .TP
+.IR max_active_sched_tx
+Maximum number of outgoing messages needing grants that may transmit at once.
+Without this limit, an overloaded sender
+can start messages to dozens of receivers at once, then get back more grants
+than it can use promptly. A receiver whose grants are all stalled at such
+senders can't keep its downlink busy.
+.TP
 .IR max_dead_buffs
 This parameter is updated by Homa to reflect the largest number of packet
 buffers occupied by dead (but not yet reaped) RPCs in a single socket at
@@ -721,41 +749,6 @@ however, under very extreme loads a small value does provide benefit for
 the largest messages, when used with
 .I grant_fifo_fraction.
 .TP
-.IR peer_gc_threshold
-.PD 0
-.TP
-.IR peer_idle_secs_min
-.TP
-.IR peer_idle_secs_max
-.TP
-.IR peer_net_max
-.IP
-These options control garbage collection of peer objets. Homa maintains
-long-lived state for each peer machine that it has communicated with; peer
-objects are kept separately for each network namespace.
-These options are used to limit memory utilization from peer objects. If the
-total number of peer objects across all namespaces is less than
-.IR peer_gc_threshold
-then no peer garbage collection occurs. If the number of peer objects is
-at least
-.IR peer_gc_threshold
-then Homa will free peers that have not been referenced in the last
-.IR peer_idle_secs_max
-in order to reduce the total number of peer objects below
-.IR peer_gc_threshold .
-In addition, if a given network namespace has more than
-.IR peer_net_max
-peers allocated, then peers in that namespace are candidates for
-freeing if they have not been referenced in the last
-.IR peer_idle_secs_min
-seconds. When choosing among candidates to free, Homa uses a semi-random
-approach that
-(a) prefers to evict peers from namespaces above the
-.IR peer_net_max
-threshold over those from underloaded namespaces
-and (b) prefers to evict peers whose most recent usage is farthest in the past.
-.PD
-.TP
 .IR poll_usecs
 When a thread waits for an incoming message, Homa first busy-waits for a
 short amount of time before putting the thread to sleep. If a message arrives
@@ -774,11 +767,16 @@ Each value must be an integer less than 8.
 .TP
 .IR request_ack_ticks
 Servers maintain state for an RPC until the client has acknowledged receipt
-of the complete response message. Clients piggyback these acks on
+of the complete response message.
+Clients normally piggyback acks on
 data packets, but won't send acks if there is no traffic to the server.
 If the server doesn't receive an ack within
 .IR request_ack_ticks
-timer ticks, then it will request an explicit ack. Larger values for
+timer ticks, then it will request an explicit ack; it wil resend the request
+on each subsequent timer tick until either an acknowledgment has been
+received or the client has timed out (see
+.IR timeout_ticks ).
+Larger values for
 this parameter reduce packet traffic but cause RPC state to be held longer
 on servers.
 .TP
@@ -788,7 +786,7 @@ for a given missing packet. This is in units
 of "ticks" (see
 .I resend_ticks
 below). This value and
-.I timeout_resends
+.I timeout_ticks
 should be chosen together.
 .TP
 .IR resend_ticks
@@ -815,6 +813,43 @@ server, it sends UNKNOWN, causing the client to restart. A larger value of
 reduces the likelihood of restarts (but doesn't completely eliminate the
 problem).
 .TP
+.IR route_gc_threshold
+.PD 0
+.TP
+.IR route_idle_secs_min
+.TP
+.IR route_idle_secs_max
+.TP
+.IR route_net_max
+.IP
+These options control garbage collection of route objects. Homa maintains
+long-lived state for each route that it has used to send packets (a route
+corresponds to a particular source and destination address, plus any
+other information that affects routing); route objects are kept separately
+for each network namespace.
+These options are used to limit memory utilization from route objects. If the
+total number of route objects across all namespaces is less than
+.IR route_gc_threshold
+then no route garbage collection occurs. If the number of route objects is
+at least
+.IR route_gc_threshold
+then Homa will free routes that have not been referenced in the last
+.IR route_idle_secs_max
+seconds in order to reduce the total number of route objects below
+.IR route_gc_threshold .
+In addition, if a given network namespace has more than
+.IR route_net_max
+routes allocated, then routes in that namespace are candidates for
+freeing if they have not been referenced in the last
+.IR route_idle_secs_min
+seconds. When choosing among candidates to free, Homa uses a semi-random
+approach that
+(a) prefers to evict routes from namespaces above the
+.IR route_net_max
+threshold over those from underloaded namespaces
+and (b) prefers to evict routes whose most recent usage is farthest in the past.
+.PD
+.TP
 .IR rtt_bytes
 This configuration parameter is no longer supported; it has been split
 into two different parameters:
@@ -822,12 +857,18 @@ into two different parameters:
 and
 .IR window .
 .TP
-.I timeout_resends
-An integer value specifying how long to wait before considering a peer
-to be dead. If this many resend requests have been issued to a peer without
-receiving any packets from the peer, then Homa will consider the peer
-dead and abort all RPCs involving that peer with
+.IR timeout_ticks
+If this much time elapses without any signs of life from a node (such as
+sending a DATA or GRANT packet), its peers may declare it nonresponsive
+and abort any RPCs to/from that node. On clients, if an RPC is aborted
+in this way the RPC will complete with an
+.B errno
+value of
 .BR ETIMEDOUT .
+On servers, if an RPC is aborted in this way the server will discard its
+state for the RPC (the RPC may or may not have executed).
+The units for this parameter are ``timer ticks'' (the interval between
+invocations of the Homa timer function, currently 1 millisecond).
 .TP
 .IR tx_page_frees_per_sec
 Homa maintains a pool of free pages on each NUMA node to hold outgoing

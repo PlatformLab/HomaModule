@@ -11,7 +11,7 @@ homa_udp_tunnel.h).
 The Homa header immediately follows the UDP header. The port numbers in the
 Homa header are Homa ports, which are independent of the UDP ports. The
 common header is 13 bytes long: sender RPC id (8 bytes), source Homa port
-(2), destination Homa port (2) and packet type (1). The DATA header is 34
+(2), destination Homa port (2) and packet type (1). The DATA header is 38
 bytes long. Large messages are sent with UDP segmentation offload; each
 segment contains a complete DATA header, and only the IP and UDP headers
 are generated during segmentation.
@@ -46,7 +46,9 @@ a packet for an RPC that is unknown to it.
 
 **BUSY**: sent as a response to a RESEND packet when the sender is not
 willing to transmit data for this message right now (e.g. because it has
-other higher-priority messages to transmit). Used to prevent timeouts.
+other higher-priority messages to transmit). Also sent periodically by a
+client that is intentionally not granting a response message. Used to
+prevent timeouts.
 
 **CUTOFFS**: contains new values for the priority cutoffs the recipient
 should use when sending unscheduled bytes.
@@ -102,7 +104,14 @@ application that the RPC has failed.
 
 A receiver only issues RESENDs if it is actually expecting incoming
 data: it will not issue a RESEND if all granted data for the message has
-been received.
+been received. In this situation the sender may be waiting for grants,
+so it can't tell whether the receiver has crashed. To handle this, a
+client that has received all of the granted data for a response (or has
+no buffer space for it) sends occasional BUSY packets to the server. A
+server waiting for grants aborts the RPC if no packets arrive from the
+client for a timeout period. Servers don't need to send BUSY packets: a
+client waiting for grants issues RESENDs, which the server answers with
+BUSY.
 
 The sender may not be in a position to respond to a RESEND request
 immediately (for example, it may wish to prioritize transmission of
@@ -142,12 +151,15 @@ the RPC. Acks can get sent in two ways. First, each DATA packet
 has room for one ack, so if a client is having an ongoing conversation
 with a server, it can use future RPCs to ack older ones. Second, clients
 can send explicit ACK packets, each of which can carry multiple acks.
-A client has limited storage for acks for each peer, so it will send
-an ACK packet if its storage for a peer overflows. In addition, the server
+A client has limited storage for pending acks for each route (a
+source and destination address pair), so it will send an ACK packet
+if that storage overflows. In addition, the server
 will use its timeout mechanism to request an explicit ack if all of the
 data has been transmitted for a response but no ack has been received.
 The server sends a NEED_ACK packet to request the ack, and the client
-will then respond with an ACK packet.
+will then respond with an ACK packet. If a client does not respond to
+multiple NEED_ACK requests, the server will eventually discard the RPC
+state without receiving an ack.
 
 ## Priorities
 Homa attempts to implement an SRPT (shortest remaining processing time)

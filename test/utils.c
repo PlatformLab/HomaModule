@@ -92,22 +92,6 @@ struct homa_rpc *unit_client_rpc(struct homa_sock *hsk,
 		return crpc;
 	crpc->msgout.next_xmit_offset = crpc->msgout.length;
 
-	if (state == UNIT_RCVD_START_MSG) {
-		struct homa_start_msg_hdr start;
-		memset(&start, 0, sizeof(start));
-		start.common = (struct homa_common_hdr){
-			.sport = htons(server_port),
-			.dport = htons(hsk->port),
-			.type = START_MSG,
-			.sender_id = cpu_to_be64(id ^ 1)
-		};
-		start.msg_length = htonl(resp_length);
-
-		homa_dispatch_pkts(mock_skb_alloc(server_ip, client_ip,
-				   &start.common, 0, 0));
-		return crpc;
-	}
-
 	struct homa_data_hdr h;
 	memset(&h, 0, sizeof(h));
 	h.common = (struct homa_common_hdr){
@@ -117,6 +101,9 @@ struct homa_rpc *unit_client_rpc(struct homa_sock *hsk,
 		.sender_id = cpu_to_be64(id ^ 1)
 	};
 	h.msg_length = htonl(resp_length);
+#ifndef __STRIP__ /* See strip.py */
+	h.incoming = htonl(10000);
+#endif /* See strip.py */
 
 	this_size = (resp_length > UNIT_TEST_DATA_PER_PACKET)
 			? UNIT_TEST_DATA_PER_PACKET : resp_length;
@@ -350,25 +337,6 @@ struct homa_rpc *unit_server_rpc(struct homa_sock *hsk,
 	int bytes_received;
 	int status;
 
-	if (state == UNIT_RCVD_START_MSG) {
-		struct homa_start_msg_hdr start;
-		memset(&start, 0, sizeof(start));
-		start.common = (struct homa_common_hdr){
-			.sport = htons(client_port),
-			.dport = htons(hsk->port),
-			.type = START_MSG,
-			.sender_id = cpu_to_be64(id ^ 1)
-		};
-		start.msg_length = htonl(req_length);
-
-		homa_dispatch_pkts(mock_skb_alloc(client_ip, server_ip,
-				   &start.common, 0, 0));
-		srpc = homa_rpc_find_server(hsk, client_ip, id);
-		if (srpc)
-			homa_rpc_unlock(srpc);
-		return srpc;
-	}
-
 	memset(&h, 0, sizeof(h));
 	h.common = (struct homa_common_hdr){
 		.sport = htons(client_port),
@@ -377,7 +345,10 @@ struct homa_rpc *unit_server_rpc(struct homa_sock *hsk,
 		.sender_id = cpu_to_be64(id ^ 1)
 	};
 	h.msg_length = htonl(req_length);
-	srpc = homa_rpc_alloc_server(hsk, client_ip, &h.common);
+#ifndef __STRIP__ /* See strip.py */
+	h.incoming = htonl(10000);
+#endif /* See strip.py */
+	srpc = homa_rpc_alloc_server(hsk, client_ip, &h);
 
 	if (IS_ERR(srpc))
 		return NULL;
@@ -466,14 +437,14 @@ char *unit_ack_string(struct homa_ack *ack)
 }
 
 /**
- * unit_sock_destroy() - Invoked by unit tests to cleanup and destroy
- * a socket.
+ * unit_sock_destroy() - Invoked by unit tests to simulate closing a socket.
  * @hsk:    Socket to destroy.
  */
 void unit_sock_destroy(struct homa_sock *hsk)
 {
 	homa_sock_shutdown(hsk);
 	homa_sock_destroy(&hsk->sock);
+	mock_sock_release(&hsk->sock);
 }
 
 /**
@@ -579,4 +550,30 @@ void unit_alloc_frags(int num_frags, skb_frag_t *frags, ...)
 		frags[i].offset = offset;
 		skb_frag_size_set(&frags[i], length);
 	}
+}
+
+/**
+ * unit_sysctl() - A convenience function for invoking a sysctl handler
+ * such as homa_dointvec.
+ * @fn:     The actual sysctl handler to invoke, such as homa_dointvec.
+ * @table:  The ctl_table containing an entry for @name: the entry must
+ *          exit in the table.
+ * @name:   The name of the value to modify.
+ * @value:  The value to assign to the sysctl variable.
+ * Return:  Zero for success, otherwise a negative errno.
+ */
+int unit_sysctl(int (*fn)(const struct ctl_table *entry, int write,
+			  void *buffer, size_t *length, loff_t *ppos),
+		const struct ctl_table *table, char *name, int value)
+{
+	static char *buffer = "abcdef";
+	const struct ctl_table *entry;
+	size_t length = 6;
+
+	mock_sysctl_intval = value;
+	for (entry = table; ; entry++) {
+		if (strcmp(entry->procname, name) == 0)
+			return fn(entry, 1, buffer, &length, NULL);
+	}
+	return -ENOENT;
 }

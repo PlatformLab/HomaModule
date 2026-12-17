@@ -9,17 +9,37 @@
 #ifdef __UNIT_TEST__
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
-#endif /* __UNIT_TEST__*/
+#endif /* __UNIT_TEST__ */
 #include <net/sch_generic.h>
 #ifdef __UNIT_TEST__
 #pragma GCC diagnostic pop
-#endif /* __UNIT_TEST__*/
+#endif /* __UNIT_TEST__ */
 
 #include <linux/rbtree.h>
 #include <net/pkt_sched.h>
 
 #ifndef _HOMA_QDISC_H
 #define _HOMA_QDISC_H
+
+/**
+ * struct homa_qdisc_skb_cb - Homa's private information for a packet that
+ * is passing through a homa_qdisc. It is stored in qdisc_skb_cb(skb)->data,
+ * which is reserved for the qdisc that currently owns the packet; it is
+ * only meaningful from the time a packet reaches homa_qdisc_enqueue until
+ * the packet leaves the qdisc. Use homa_qdisc_cb() to access it.
+ */
+struct homa_qdisc_skb_cb {
+	/**
+	 * @dont_defer_skb: If this field holds the address of the skb
+	 * itself, it means the pacer is transmitting the packet after
+	 * deferring it, so homa_qdisc_enqueue should pass it along without
+	 * considering NIC congestion. An address is used rather than a boolean
+	 * because this memory is not initialized when a packet first arrives
+	 * at the qdisc (it holds leftovers from the IP layer, which also uses
+	 * skb->cb); those leftovers will not match the skb's own address.
+	 */
+	struct sk_buff *dont_defer_skb;
+};
 
 /**
  * struct homa_qdisc - Contains Homa-specific data for a single instance of
@@ -301,10 +321,11 @@ struct homa_qdisc_shared {
 
 	/**
 	 * @max_nic_queue_usecs: An additional limit on NIC queue buildup:
-	 * if any individual NIC queue reaches a length where it would
-	 * take at least this many microseconds to transmit all of its packets,
-	 * then no more packets will be queued for *any* NIC queue until
-	 * the queue gets below this limit. Set externally via sysctl.
+	 * if the total number of bytes in all packets that have been handed
+	 * off to the NIC but not yet returned after transmission would take
+	 * at least this many microseconds to transmit, then no more packets
+	 * will be queued for the NIC queue until the packets in its
+	 * possession get below this limit. Set externally via sysctl.
 	 */
 	int max_nic_queue_usecs;
 
@@ -402,6 +423,17 @@ void            homa_rcu_kfree(void *object);
 void            homa_rcu_kfree_callback(struct rcu_head *head);
 
 /**
+ * homa_qdisc_cb() - Return Homa's qdisc-private information for a packet.
+ * @skb:     Packet whose information is desired.
+ * Return:   See above.
+ */
+static inline struct homa_qdisc_skb_cb *homa_qdisc_cb(struct sk_buff *skb)
+{
+	qdisc_cb_private_validate(skb, sizeof(struct homa_qdisc_skb_cb));
+	return (struct homa_qdisc_skb_cb *)qdisc_skb_cb(skb)->data;
+}
+
+/**
  * homa_qdisc_from_priv() - Given a pointer to qdisc private data (e.g. a
  * struct homa_disc *), return a pointer to the Qdisc.
  * @priv:    Private data associated with a qdisc.
@@ -483,10 +515,11 @@ static inline bool homa_qdisc_precedes(struct homa_rpc *rpc1,
 static inline int homa_qdisc_deferred_offset(struct homa_rpc *rpc)
 {
 	/* This doesn't synchronize, but the worst that can happen is
-	 * to return a slightly out-of-date result.
+	 * to return a slightly out-of-date result. The pacer modifies
+	 * these fields concurrently, under qdev->defer_lock.
 	 */
-	if (skb_queue_len(&rpc->qrpc.packets) > 0)
-		return rpc->msgout.length - rpc->qrpc.tx_left;
+	if (skb_queue_len_lockless(&rpc->qrpc.packets) > 0)
+		return rpc->msgout.length - READ_ONCE(rpc->qrpc.tx_left);
 	return -1;
 }
 

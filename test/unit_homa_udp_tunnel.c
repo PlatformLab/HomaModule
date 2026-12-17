@@ -61,8 +61,6 @@ static struct sk_buff *tx_skb(struct homa_data_hdr *header, int payload)
 	skb = __homa_skb_alloc(sizeof(*header) + payload);
 	memcpy(skb_put(skb, sizeof(*header)), header, sizeof(*header));
 	memset(skb_put(skb, payload), 0, payload);
-	memset(homa_get_skb_info(skb), 0, sizeof(struct homa_skb_info));
-	homa_get_skb_info(skb)->data_bytes = payload;
 	return skb;
 }
 

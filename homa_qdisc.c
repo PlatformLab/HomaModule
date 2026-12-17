@@ -473,6 +473,8 @@ void homa_qdisc_destroy(struct Qdisc *qdisc)
 	while (!skb_queue_empty(&q->deferred_tcp))
 		kfree_skb_reason(__skb_dequeue(&q->deferred_tcp),
 				 SKB_DROP_REASON_QDISC_DROP);
+	if (q->qdev->next_qdisc == &q->defer_links)
+		q->qdev->next_qdisc = q->defer_links.next;
 	list_del_init(&q->defer_links);
 	homa_qdisc_unlock_qdev(q->qdev);
 	homa_qdisc_qdev_put(q->qdev);
@@ -532,6 +534,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	struct homa_qdisc_dev *qdev = q->qdev;
 	struct homa_qdisc_shared *qshared;
 	struct homa_data_hdr *h;
+	int max_backlog;
 	int pkt_len;
 
 	/* This function tries to transmit short packets immediately for both
@@ -559,17 +562,21 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 			homa_qdisc_defer_tcp(q, skb);
 			return NET_XMIT_SUCCESS;
 		}
+		max_backlog = qshared->max_nic_est_backlog_cycles;
 		if (atomic_read(&qdev->total_nic_queue) <=
 		    qdev->max_nic_queue_bytes &&
 		    !homa_qdisc_any_deferred(qdev) &&
-		    homa_qdisc_update_link_idle(qdev, pkt_len,
-				qshared->max_nic_est_backlog_cycles))
+		    homa_qdisc_update_link_idle(qdev, pkt_len, max_backlog))
 			goto enqueue;
 		homa_qdisc_defer_tcp(q, skb);
 		return NET_XMIT_SUCCESS;
 	}
 
-	if (homa_get_skb_info(skb)->dont_defer) {
+	if (homa_qdisc_cb(skb)->dont_defer_skb == skb) {
+		/* Reset dont_defer_skb in case the packet passes through
+		 * another homa_qdisc (e.g. for a lower-level device).
+		 */
+		homa_qdisc_cb(skb)->dont_defer_skb = NULL;
 		homa_qdisc_add_queued(qdev, skb);
 		return qdisc_enqueue_tail(skb, sch);
 	}
@@ -649,6 +656,7 @@ bool homa_qdisc_can_bypass(struct sk_buff *skb, struct homa_qdisc *q)
 		if (ipv6_hdr(skb)->nexthdr != IPPROTO_TCP)
 			return false;
 		daddr = ipv6_hdr(skb)->daddr.in6_u.u6_addr32[0] ^
+			ipv6_hdr(skb)->daddr.in6_u.u6_addr32[1] ^
 			ipv6_hdr(skb)->daddr.in6_u.u6_addr32[2] ^
 			ipv6_hdr(skb)->daddr.in6_u.u6_addr32[3];
 	} else {
@@ -708,7 +716,7 @@ void homa_qdisc_defer_tcp(struct homa_qdisc *q, struct sk_buff *skb)
 	u64 now = homa_clock();
 
 	tt_record_tcp("homa_qdisc deferring TCP packet from 0x%x to 0x%x, data bytes %d, seq/ack %u",
-		skb, ip_hdr(skb)->saddr, ip_hdr(skb)->daddr);
+		      skb, ip_hdr(skb)->saddr, ip_hdr(skb)->daddr);
 
 	homa_qdisc_lock_qdev(qdev);
 	__skb_queue_tail(&q->deferred_tcp, skb);
@@ -751,7 +759,7 @@ void homa_qdisc_defer_homa(struct homa_qdisc_dev *qdev, struct sk_buff *skb)
 		h = homa_header(skb);
 		bytes_left = rpc->msgout.length - ntohl(h->offset);
 		if (bytes_left < rpc->qrpc.tx_left)
-			rpc->qrpc.tx_left = bytes_left;
+			WRITE_ONCE(rpc->qrpc.tx_left, bytes_left);
 		rpc->qrpc.qdev = qdev;
 		homa_qdisc_insert_rb(qdev, rpc);
 	}
@@ -906,7 +914,6 @@ struct homa_rpc *homa_qdisc_get_oldest(struct homa_qdisc_dev *qdev)
 struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 {
 	struct homa_rpc_qdisc *qrpc;
-	struct homa_skb_info *info;
 	struct homa_data_hdr *h;
 	struct homa_rpc *rpc;
 	struct rb_node *node;
@@ -929,7 +936,8 @@ struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 		qrpc = &rpc->qrpc;
 		node = &qrpc->rb_node;
 	}
-	skb = skb_dequeue(&qrpc->packets);
+	/* qdev->defer_lock protects all mutations of this packet queue. */
+	skb = __skb_dequeue(&qrpc->packets);
 	if (skb_queue_len(&qrpc->packets) == 0) {
 		rb_erase_cached(node, &qdev->deferred_rpcs);
 		if (rpc == qdev->oldest_rpc)
@@ -942,12 +950,11 @@ struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 	 * sure it's in the right position (if this isn't the FIFO RPC then
 	 * it's position won't change because it is already highest priority).
 	 */
-	info = homa_get_skb_info(skb);
 	h = homa_header(skb);
 	bytes_left = rpc->msgout.length - (ntohl(h->offset) +
-					   info->data_bytes);
+					   homa_msg_bytes(skb));
 	if (bytes_left < qrpc->tx_left)
-		qrpc->tx_left = bytes_left;
+		WRITE_ONCE(qrpc->tx_left, bytes_left);
 	if (fifo) {
 		if (skb_queue_len(&qrpc->packets) > 0) {
 			rb_erase_cached(node, &qdev->deferred_rpcs);
@@ -995,7 +1002,7 @@ int homa_qdisc_xmit_deferred_homa(struct homa_qdisc_dev *qdev)
 
 	/* Run the packet through dev_queue_xmit again to transmit it;
 	 * this means it will pass through homa_disc_enqueue again, but
-	 * homa_qdisc_enqueue will see dont_defer and pass it along
+	 * homa_qdisc_enqueue will see dont_defer_skb and pass it along
 	 * without additional deferral. We call dev_queue_xmit rather
 	 * than enqueuing the packet and calling __netif_schedule (as in
 	 * homa_qdisc_xmit_deferred_tcp) so that the packet is transmitted
@@ -1005,7 +1012,7 @@ int homa_qdisc_xmit_deferred_homa(struct homa_qdisc_dev *qdev)
 	 * getting the packet out, which can then cause multiple output
 	 * packets to bunch up, creating undesirable queues in the NIC.
 	 */
-	homa_get_skb_info(skb)->dont_defer = true;
+	homa_qdisc_cb(skb)->dont_defer_skb = skb;
 	dev_queue_xmit(skb);
 	return pkt_len;
 }
@@ -1038,10 +1045,13 @@ void homa_qdisc_flush_rpc(struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
 	struct homa_qdisc_dev *qdev = rpc->qrpc.qdev;
+	struct sk_buff_head packets;
+	struct sk_buff *skb;
 
 	if (!qdev)
 		return;
 
+	__skb_queue_head_init(&packets);
 	INC_METRIC(qdisc_flushes, 1);
 	homa_qdisc_lock_qdev(qdev);
 	if (skb_queue_len(&rpc->qrpc.packets) > 0) {
@@ -1050,10 +1060,10 @@ void homa_qdisc_flush_rpc(struct homa_rpc *rpc)
 		if (rpc == qdev->oldest_rpc)
 			qdev->oldest_rpc = NULL;
 
-		/* Free all of the RPC's deferred packets. */
-		while (skb_queue_len(&rpc->qrpc.packets) > 0)
-			kfree_skb_reason(skb_dequeue(&rpc->qrpc.packets),
-					 SKB_DROP_REASON_NO_SOCKET);
+		/* Detach the packets while holding qdev->defer_lock. The local
+		 * queue is private, so freeing it needs no queue lock.
+		 */
+		skb_queue_splice_init(&rpc->qrpc.packets, &packets);
 
 		if (!rb_first_cached(&qdev->deferred_rpcs) &&
 		    list_empty(&qdev->deferred_qdiscs)) {
@@ -1062,6 +1072,8 @@ void homa_qdisc_flush_rpc(struct homa_rpc *rpc)
 		}
 	}
 	homa_qdisc_unlock_qdev(qdev);
+	while ((skb = __skb_dequeue(&packets)) != NULL)
+		kfree_skb_reason(skb, SKB_DROP_REASON_NO_SOCKET);
 }
 
 /**
@@ -1229,9 +1241,9 @@ int homa_qdisc_pacer(struct homa_qdisc_dev *qdev)
 		if (idle_time < now && qdev->unfinished) {
 			INC_METRIC(pacer_bubble_cycles, now - idle_time);
 			tt_record3("homa_qdisc_pacer bubble: %d cycles, homa_pending %d, tcp_pending %d",
-				now - idle_time,
-				rb_first_cached(&qdev->deferred_rpcs) != NULL,
-				!list_empty(&qdev->deferred_qdiscs));
+				   now - idle_time,
+				   rb_first_cached(&qdev->deferred_rpcs) !=
+				   NULL, !list_empty(&qdev->deferred_qdiscs));
 		}
 
 		/* Decide whether to transmit a Homa or TCP packet. If
@@ -1348,10 +1360,12 @@ void homa_qdisc_refresh_from_dql(struct homa_qdisc_dev *qdev)
  * homa_qdisc_dointvec() - This function is a wrapper around proc_dointvec. It
  * is invoked to read and write pacer-related sysctl values.
  * @table:    sysctl table describing value to be read or written.
- * @write:    Nonzero means value is being written, 0 means read.
- * @buffer:   Address in user space of the input/output data.
- * @lenp:     Not exactly sure.
- * @ppos:     Not exactly sure.
+ * @write:    Nonzero if writing to the sysctl, zero if reading.
+ * @buffer:   Address in kernel space of the input/output data.
+ * @lenp:     Points to available space in buffer; must be modified to hold
+ *            number of bytes actually read or written.
+ * @ppos:     File pointer; must be incremented by number of bytes read
+ *            or written.
  *
  * Return: 0 for success, nonzero for error.
  */
@@ -1391,7 +1405,9 @@ void homa_qdev_update_sysctl(struct homa_qdisc_dev *qdev)
 	qdev->link_mbps = homa->link_mbps;
 	ops = qdev->dev->ethtool_ops;
 	if (ops && ops->get_link_ksettings) {
-		if (ops->get_link_ksettings(qdev->dev, &ksettings) == 0)
+		if (ops->get_link_ksettings(qdev->dev, &ksettings) == 0 &&
+		    ksettings.base.speed != 0 &&
+		    ksettings.base.speed != SPEED_UNKNOWN)
 			qdev->link_mbps = ksettings.base.speed;
 	}
 
@@ -1437,15 +1453,17 @@ void homa_qdisc_update_sysctl_deps(struct homa_qdisc_shared *qshared)
 	struct homa_qdisc_dev *qdev;
 	u64 tmp;
 
-	if (qshared->fifo_fraction > 0) {
-		tmp = (1000 - qshared->fifo_fraction) << HOMA_FIFO_WEIGHT_SHIFT;
-		do_div(tmp, qshared->fifo_fraction);
-		qshared->fifo_weight = tmp;
-	}
-
-	qshared->max_nic_est_backlog_cycles = homa_ns_to_cycles(1000 *
-			qshared->max_nic_est_backlog_usecs);
-
+	/* Clamp values to safe ranges. */
+	if (qshared->max_nic_est_backlog_usecs < 0)
+		qshared->max_nic_est_backlog_usecs = 0;
+	if (qshared->max_nic_queue_usecs < 0)
+		qshared->max_nic_queue_usecs = 0;
+	if (qshared->fifo_fraction > 500)
+		qshared->fifo_fraction = 500;
+	if (qshared->fifo_fraction < 0)
+		qshared->fifo_fraction = 0;
+	if (qshared->defer_min_bytes < 0)
+		qshared->defer_min_bytes = 0;
 	if (qshared->homa_share < 0)
 		qshared->homa_share = 0;
 	if (qshared->homa_share > 100)
@@ -1454,6 +1472,15 @@ void homa_qdisc_update_sysctl_deps(struct homa_qdisc_shared *qshared)
 		qshared->max_link_usage = 5;
 	if (qshared->max_link_usage > 100)
 		qshared->max_link_usage = 100;
+
+	if (qshared->fifo_fraction > 0) {
+		tmp = (1000 - qshared->fifo_fraction) << HOMA_FIFO_WEIGHT_SHIFT;
+		do_div(tmp, qshared->fifo_fraction);
+		qshared->fifo_weight = tmp;
+	}
+
+	qshared->max_nic_est_backlog_cycles = homa_ns_to_cycles(1000 *
+			qshared->max_nic_est_backlog_usecs);
 
 	/* Use a mutex rather than RCU to prevent qdev deletion while we
 	 * traverse the list. This is more expensive, but RCU isn't safe
@@ -1474,7 +1501,7 @@ void homa_qdisc_update_sysctl_deps(struct homa_qdisc_shared *qshared)
  * @qdev:   Acquire the defer lock for this struct.
  */
 void homa_qdisc_lock_qdev_slow(struct homa_qdisc_dev *qdev)
-	__acquires(hsk->lock)
+	__acquires(qdev->defer_lock)
 {
 	u64 start = homa_clock();
 

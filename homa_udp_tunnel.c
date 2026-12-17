@@ -206,5 +206,5 @@ void homa_udp_err_handler(struct sock *sk, struct sk_buff *skb, int err,
 		if (dport)
 			homa_port = ntohs(*dport);
 	}
-	homa_abort_rpcs(hnet->homa, &daddr, homa_port, error);
+	homa_abort_rpcs(hnet, &daddr, homa_port, error);
 }

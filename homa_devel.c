@@ -116,9 +116,9 @@ char *homa_print_ipv6_addr(const struct in6_addr *addr)
 		buffer[0] = '[';
 		strcat(buffer, "]");
 	}
-#else
+#else /* __UNIT_TEST__ */
 	snprintf(buffer, BUF_SIZE, "%pI6", addr);
-#endif
+#endif /* __UNIT_TEST__ */
 	return buffer;
 }
 
@@ -158,8 +158,8 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 			     be64_to_cpu(common->sender_id));
 	switch (common->type) {
 	case DATA: {
-		struct homa_skb_info *homa_info = homa_get_skb_info(skb);
 		struct homa_data_hdr *h = (struct homa_data_hdr *)header;
+		int msg_bytes = homa_msg_bytes(skb);
 		int data_left, i, seg_length, pos, offset;
 
 		if (skb_shinfo(skb)->gso_segs == 0) {
@@ -168,16 +168,16 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 		} else {
 			seg_length = skb_shinfo(skb)->gso_size -
 				     sizeof(struct homa_data_hdr);
-			if (seg_length > homa_info->data_bytes)
-				seg_length = homa_info->data_bytes;
-			data_left = homa_info->data_bytes - seg_length;
+			if (seg_length > msg_bytes)
+				seg_length = msg_bytes;
+			data_left = msg_bytes - seg_length;
 		}
 		offset = ntohl(h->offset);
 #ifndef __STRIP__ /* See strip.py */
 		used = homa_snprintf(buffer, buf_len, used,
-				     ", msg_length %d, offset %d, data_length %d",
+				     ", msg_length %d, offset %d, data_length %d, incoming %d",
 				     ntohl(h->msg_length), offset,
-				     seg_length);
+				     seg_length, ntohl(h->incoming));
 		if (ntohs(h->cutoff_version) != 0)
 			used = homa_snprintf(buffer, buf_len, used,
 					     ", cutoff_version %d",
@@ -278,16 +278,6 @@ char *homa_print_packet(struct sk_buff *skb, char *buffer, int buf_len)
 		}
 		break;
 	}
-#ifndef __STRIP__ /* See strip.py */
-	case START_MSG: {
-		struct homa_start_msg_hdr *h;
-
-		h = (struct homa_start_msg_hdr *)header;
-		used = homa_snprintf(buffer, buf_len, used, ", msg_length %d",
-				     ntohl(h->msg_length));
-		break;
-	}
-#endif /* See strip.py */
 	}
 
 	buffer[buf_len - 1] = 0;
@@ -317,7 +307,6 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 	switch (common->type) {
 	case DATA: {
 		struct homa_data_hdr *h = (struct homa_data_hdr *)header;
-		struct homa_skb_info *homa_info = homa_get_skb_info(skb);
 		int data_left, used, i, seg_length, pos, offset;
 
 		if (skb_shinfo(skb)->gso_segs == 0) {
@@ -326,7 +315,7 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 		} else {
 			seg_length = skb_shinfo(skb)->gso_size -
 				     sizeof(struct homa_data_hdr);
-			data_left = homa_info->data_bytes - seg_length;
+			data_left = homa_msg_bytes(skb) - seg_length;
 		}
 		offset = ntohl(h->offset);
 
@@ -389,16 +378,6 @@ char *homa_print_packet_short(struct sk_buff *skb, char *buffer, int buf_len)
 	case ACK:
 		snprintf(buffer, buf_len, "ACK");
 		break;
-#ifndef __STRIP__ /* See strip.py */
-	case START_MSG: {
-		struct homa_start_msg_hdr *h;
-
-		h = (struct homa_start_msg_hdr *)header;
-		snprintf(buffer, buf_len, "START_MSG %d",
-			 ntohl(h->msg_length));
-		break;
-	}
-#endif /* See strip.py */
 	default:
 		snprintf(buffer, buf_len, "unknown packet type 0x%x",
 			 common->type);
@@ -425,7 +404,7 @@ void homa_freeze_peers(void)
 
 #ifdef __UNIT_TEST__
 	return;
-#endif
+#endif /* __UNIT_TEST__ */
 
 	/* Find a socket to use (any socket for the namespace will do). */
 	hnet = homa_net(&init_net);
@@ -591,10 +570,6 @@ char *homa_symbol_for_type(uint8_t type)
 		return "NEED_ACK";
 	case ACK:
 		return "ACK";
-#ifndef __STRIP__ /* See strip.py */
-	case START_MSG:
-		return "START_MSG";
-#endif /* See strip.py */
 	}
 	return "??";
 }
@@ -693,8 +668,8 @@ void homa_check_list(struct list_head *list, int max_length)
  */
 void homa_rpc_log(struct homa_rpc *rpc)
 {
+	char *peer = homa_print_ipv6_addr(&READ_ONCE(rpc->route)->peer->addr);
 	char *type = homa_is_client(rpc->id) ? "Client" : "Server";
-	char *peer = homa_print_ipv6_addr(&rpc->route->peer->addr);
 
 	if (rpc->state == RPC_INCOMING)
 		pr_notice("%s RPC INCOMING, id %llu, peer %s:%d, %d/%d bytes received, incoming %d\n",
@@ -770,7 +745,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 		int active_ix;
 
 		tt_record4("Incoming RPC id %d, peer 0x%x, %d/%d bytes received",
-			   rpc->id, tt_addr(rpc->route->peer->addr),
+			   rpc->id, tt_addr(READ_ONCE(rpc->route)->peer->addr),
 			   received, rpc->msgin.length);
 #ifndef __STRIP__
 		tt_record3("RPC id %d has incoming %d, granted %d", rpc->id,
@@ -802,7 +777,7 @@ void homa_rpc_log_tt(struct homa_rpc *rpc)
 		}
 	} else if (rpc->state == RPC_OUTGOING) {
 		tt_record4("Outgoing RPC id %d, peer 0x%x, %d/%d bytes sent",
-			   rpc->id, tt_addr(rpc->route->peer->addr),
+			   rpc->id, tt_addr(READ_ONCE(rpc->route)->peer->addr),
 			   rpc->msgout.next_xmit_offset,
 			   rpc->msgout.length);
 #ifndef __STRIP__
@@ -1200,7 +1175,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!rb_is_black(node)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree root is red");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree root is red");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1213,7 +1188,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 		FAIL("rpc id %llu (0x%px) in rbtree has bad magic 0x%x",
 			rpc->id, rpc, rpc->magic);
-#else
+#else /* __UNIT_TEST__ */
 		tt_record4("freezing because rpc id %d (0x%x%08x) in rbtree has bad magic 0x%x",
 			   rpc->id, tt_hi(rpc), tt_lo(rpc), rpc->magic);
 #endif /* __UNIT_TEST__ */
@@ -1230,7 +1205,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 			FAIL("inconsistent rbtree depths: %d and %d",
 			     max_depth, new_depth);
-#else
+#else /* __UNIT_TEST__ */
 			tt_record2("freezing because of inconsistent rbtree depths: %d and %d",
 				   max_depth, depth);
 #endif /* __UNIT_TEST__ */
@@ -1246,7 +1221,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 			FAIL("rbtree left child has bad parent, rpc id %llu",
 			     child_rpc->id);
-#else
+#else /* __UNIT_TEST__ */
 			tt_record1("freezing because rbtree left child has bad parent, rpc id %llu",
 				   child_rpc->id);
 #endif /* __UNIT_TEST__ */
@@ -1255,7 +1230,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!black && !rb_is_black(child)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree red parent has red left child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("rbtree red parent has red left child");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1263,7 +1238,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!homa_qdisc_precedes(child_rpc, rpc)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree contained out-of-order left child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree contained out-of-order left child");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1277,7 +1252,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 #ifdef __UNIT_TEST__
 			FAIL("rbtree right child has bad parent, rpc id %llu",
 			     child_rpc->id);
-#else
+#else /* __UNIT_TEST__ */
 			tt_record1("freezing because rbtree right child has bad parent, rpc id %llu",
 				   child_rpc->id);
 #endif /* __UNIT_TEST__ */
@@ -1286,7 +1261,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!black && !rb_is_black(child)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree red parent has red right child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree red parent has red right child");
 #endif /* __UNIT_TEST__ */
 			goto error;
@@ -1295,7 +1270,7 @@ void homa_validate_rbtree(struct rb_node *node, int depth, char *message)
 		if (!homa_qdisc_precedes(rpc, child_rpc)) {
 #ifdef __UNIT_TEST__
 			FAIL("rbtree contained out-of-order right child");
-#else
+#else /* __UNIT_TEST__ */
 			tt_record("freezing because rbtree rbtree contained out-of-order right child");
 #endif /* __UNIT_TEST__ */
 			goto error;

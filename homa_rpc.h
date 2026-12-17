@@ -33,7 +33,7 @@ struct homa_message_out {
 	 * homa_data_hdr followed by the data for that segment. These
 	 * fragments will be incorporated into skb's to transmit the message.
 	 * If this doesn't point to @frag below then it is dynamically
-	 * allocated and must be freed.
+	 * allocated and must be freed with kvfree.  Immutable once allocated.
 	 */
 	skb_frag_t *frags;
 
@@ -41,10 +41,29 @@ struct homa_message_out {
 	int num_frags;
 
 	/**
+	 * @cur_frag: Index of a fragment in @frags (typically the most
+	 * recent fragment used by homa_tx_skb_alloc). Used to avoid
+	 * rescanning fragments from the beginning.
+	 */
+	int cur_frag;
+
+	/**
+	 * @cur_frag_offset: Byte offset within the message of
+	 * @frags[@cur_frag].
+	 */
+	int cur_frag_offset;
+
+	/**
 	 * @frag_bytes: Total amount of memory in all of @frags; this is
 	 * included in sk_wmem_alloc.
 	 */
 	int frag_bytes;
+
+	/**
+	 * @frag_nid: NUMA node to which the fragments should be
+	 * returned when freed.
+	 */
+	int frag_nid;
 
 	/**
 	 * @frag: @frags will point here if the message data all fits in a
@@ -74,7 +93,8 @@ struct homa_message_out {
 	 * @copied_from_user: Number of bytes of the message that have
 	 * been copied from user space into @frags. Used for lockless
 	 * communication between one core copying in data and another
-	 * core transmitting the data in skbs.
+	 * core transmitting the data in skbs, so must access with
+	 * smp_load_acquire and smp_store_release.
 	 */
 	int copied_from_user;
 
@@ -85,17 +105,30 @@ struct homa_message_out {
 	 */
 	int next_xmit_offset;
 
+	/**
+	 * @active: True means this message counts against
+	 * homa->max_active_sched_tx. Modify only with homa->tx_lock held;
+	 * access with READ_ONCE and WRITE_ONCE.
+	 */
+	bool active;
+
 #ifndef __STRIP__ /* See strip.py */
 	/**
-	 * @granted: Total number of initial bytes we are currently permitted
-	 * to send; must wait for grants before sending bytes at or beyond
-	 * this position. For unscheduled messages, equals @length. Never
-	 * larger than @length.
+	 * @unscheduled: Initial bytes of message that we'll send
+	 * without waiting for grants.
+	 */
+	int unscheduled;
+
+	/**
+	 * @granted: Total number of bytes we are currently permitted to
+	 * send, including unscheduled bytes; must wait for grants before
+	 * sending bytes at or beyond this position. Never larger than
+	 * @length.
 	 */
 	int granted;
 
 	/**
-	 * @priority: Priority level to use for transmitted packets.
+	 * @priority: Priority level to use for outgoing DATA packets.
 	 */
 	u8 priority;
 
@@ -161,6 +194,7 @@ struct homa_message_in {
 	/**
 	 * @gaps: List of homa_gaps describing all of the bytes with
 	 * offsets less than @recv_end that have not yet been received.
+	 * Entries are ordered by increasing start offset and never overlap.
 	 */
 	struct list_head gaps;
 
@@ -189,22 +223,20 @@ struct homa_message_in {
 	/**
 	 * @active_ix: Index of slot in @grant->active_rpcs that refers
 	 * to this RPC, or -1 if none. Managed by homa_grant.c; must hold
-	 * grant lock to modify.
+	 * grant lock and RPC lock to modify.
 	 */
 	int active_ix;
 
 	/**
 	 * @granted: Total # of bytes (starting from offset 0) that the sender
-	 * will transmit without additional grants. If nonzero, then either
-	 * the message is entirely unscheduled (in which case @granted equals
-	 * @length) or it is the offset sent in the most recent grant packet.
+	 * will transmit without additional grants, including unscheduled bytes.
 	 * Never larger than @length. Managed by homa_grant.c.
 	 */
 	int granted;
 
 	/**
 	 * @prev_grant: Offset in the last GRANT packet sent for this RPC
-	 * (initially 0).
+	 * (initially set to unscheduled bytes). Managed by homa_grant.c.
 	 */
 	int prev_grant;
 
@@ -225,7 +257,8 @@ struct homa_message_in {
 #ifndef __STRIP__ /* See strip.py */
 /**
  * struct homa_rpc_qdisc - Information that homa_qdisc needs to store in
- * each RPC. Managed entirely by homa_qdisc.
+ * each RPC. Managed entirely by homa_qdisc, normally while holding
+ * qdev->defer_lock.
  */
 struct homa_rpc_qdisc {
 	/**
@@ -343,16 +376,12 @@ struct homa_rpc {
 	 *                         homa_grant_check_rpc is called, so it is
 	 *                         possible for RPC_GRANTABLE to be set but
 	 *                         not RPC_GRANT_MANAGED.
-	 * RPC_GOT_START_MSG -     1 means we have already received a
-	 *                         START_MSG packet for this RPC; used to
-	 *                         detect START_MSG retransmissions.
 	 */
 #define RPC_PKTS_READY        0
 #define APP_NEEDS_LOCK        1
 #define RPC_PRIVATE           2
 #define RPC_GRANTABLE         3
 #define RPC_GRANT_MANAGED     4
-#define RPC_GOT_START_MSG     5
 
 	/**
 	 * @refs: Number of references to this RPC, including one for each
@@ -368,6 +397,8 @@ struct homa_rpc {
 	 * @route: Holds a dst_entry that can be used to route to the peer;
 	 * also provides indirect access to a homa_peer for the peer. This
 	 * value can change due to route invalidations, if RPC lock not held.
+	 * Code that reads this field without holding the RPC lock must use
+	 * READ_ONCE, and must be in an RCU read-side critical section.
 	 */
 	struct homa_route *route;
 
@@ -434,6 +465,13 @@ struct homa_rpc {
 	struct list_head buf_links;
 
 	/**
+	 * @tx_inactive_links: Used to link this RPC into
+	 * homa->tx_inactive_rpcs. If the RPC isn't on that list, this is an
+	 * empty list pointing to itself. Synchronized with homa->tx_lock.
+	 */
+	struct list_head tx_inactive_links;
+
+	/**
 	 * @active_links: For linking this object into @hsk->active_rpcs.
 	 * The next field will be LIST_POISON1 if this RPC hasn't yet been
 	 * linked into @hsk->active_rpcs. Access with RCU.
@@ -495,7 +533,7 @@ struct homa_rpc {
 	u64 start_time;
 };
 
-void     homa_abort_rpcs(struct homa *homa, const struct in6_addr *addr,
+void     homa_abort_rpcs(struct homa_net *hnet, const struct in6_addr *addr,
 			 int port, int error);
 void     homa_abort_sock_rpcs(struct homa_sock *hsk, int error);
 void     homa_rpc_abort(struct homa_rpc *crpc, int error);
@@ -508,7 +546,7 @@ struct homa_rpc
 struct homa_rpc
 	*homa_rpc_alloc_server(struct homa_sock *hsk,
 			       const struct in6_addr *source,
-			       struct homa_common_hdr *h);
+			       struct homa_data_hdr *h);
 void     homa_rpc_end(struct homa_rpc *rpc);
 struct homa_rpc
 	*homa_rpc_find_client(struct homa_sock *hsk, u64 id);
@@ -650,7 +688,7 @@ static inline bool homa_is_client(u64 id)
  * its incoming message is ready for attention by an application thread
  * (e.g., packets are ready to copy to user space).
  * @rpc: RPC to check.
- * Return: See above
+ * Return: See above.
  */
 static inline bool homa_rpc_needs_attention(struct homa_rpc *rpc)
 {
@@ -660,12 +698,16 @@ static inline bool homa_rpc_needs_attention(struct homa_rpc *rpc)
 /**
  * homa_rpc_msgout_complete() - Return true if the outgoing message for
  * an RPC has been fully initialized, false otherwise.
- * @rpc:     RPC to check
+ * @rpc:     RPC to check.
+ * Return:   See above.
  */
 static inline bool homa_rpc_msgout_complete(struct homa_rpc *rpc)
 {
-	return rpc->msgout.length >= 0 &&
-	       rpc->msgout.copied_from_user == rpc->msgout.length;
+	int copied;
+
+	/* Pairs with smp_store_release in homa_tx_copy_from_user. */
+	copied = smp_load_acquire(&rpc->msgout.copied_from_user);
+	return rpc->msgout.length >= 0 && copied == rpc->msgout.length;
 }
 
 #endif /* _HOMA_RPC_H */

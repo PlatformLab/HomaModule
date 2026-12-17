@@ -23,8 +23,8 @@
  * homa_message_in_init() - Constructor for homa_message_in.
  * @rpc:          RPC whose msgin structure should be initialized.
  * @length:       Total number of bytes in message.
- * @unsched:      The number of bytes the sender will transmit without
- *                waiting for grants (normally either 0 or length).
+ * @unsched:      The number of unscheduled bytes the sender is planning
+ *                to transmit.
  * Return:        Zero for successful initialization, or a negative errno
  *                if rpc->msgin could not be initialized.
  */
@@ -44,7 +44,7 @@ int homa_message_in_init(struct homa_rpc *rpc, int length)
 {
 	int err;
 
-	if (((unsigned int)length) > HOMA_MAX_MESSAGE_LENGTH)
+	if (length == 0 || ((unsigned int)length) > HOMA_MAX_MESSAGE_LENGTH)
 		return -EINVAL;
 
 	rpc->msgin.length = length;
@@ -121,21 +121,6 @@ void homa_request_retrans(struct homa_rpc *rpc)
 	 * of homa_timer.c for a high-level description of Homa's retry
 	 * mechanism.
 	 */
-
-#ifndef __STRIP__ /* See strip.py */
-	/* Check for the special case where we are the client and the
-	 * START_MSG packet for the request message appears to have been
-	 * lost (e.g. we never got a grant); if so, then resend the START_MSG
-	 * packet.
-	 */
-	if (rpc->state == RPC_OUTGOING && homa_is_client(rpc->id) &&
-	    rpc->msgout.granted == 0) {
-		tt_record2("Reissuing START_MSG for id %d, length %d",
-			   rpc->id, rpc->msgout.length);
-	    	homa_xmit_start_msg(rpc, rpc->msgout.length);
-		return;
-	}
-#endif /* See strip.py */
 
 	if (rpc->msgin.length >= 0) {
 		/* Issue RESENDS for any gaps in incoming data.  Must
@@ -247,10 +232,11 @@ enum skb_drop_reason homa_add_packet(struct homa_rpc *rpc, struct sk_buff *skb)
 	 * an existing gap.
 	 */
 	list_for_each_entry_safe(gap, dummy, &rpc->msgin.gaps, links) {
+		UNIT_HOOK("gap_scan");
 		/* Is packet at the start of this gap? */
 		if (start <= gap->start) {
 			if (end <= gap->start)
-				continue;
+				break;
 			if (start < gap->start) {
 				tt_record4("Packet overlaps gap start: id %d, start %d, end %d, gap_start %d",
 					   rpc->id, start, end, gap->start);
@@ -358,9 +344,9 @@ int homa_copy_to_user(struct homa_rpc *rpc)
 #else /* __UNIT_TEST__ */
 #define MAX_SKBS 20
 #endif /* __UNIT_TEST__ */
+	int n = 0;             /* Number of filled entries in skbs. */
 	struct sk_buff *skbs[MAX_SKBS];
 	int error = 0;
-	int n = 0;             /* Number of filled entries in skbs. */
 	int i;
 
 #ifndef __UPSTREAM__ /* See strip.py */
@@ -565,13 +551,12 @@ void homa_dispatch_pkts(struct sk_buff *skb)
 		if (!rpc) {
 			if (!homa_is_client(id)) {
 				/* We are the server for this RPC. */
-				if (h->type == DATA ||
-				    h->type == START_MSG) {
+				if (h->type == DATA) {
 					/* Create a new RPC if one doesn't
 					 * already exist.
 					 */
 					rpc = homa_rpc_alloc_server(hsk, &saddr,
-								    h);
+								    (struct homa_data_hdr *)h);
 					if (IS_ERR(rpc)) {
 						INC_METRIC(server_cant_create_rpcs, 1);
 						rpc = NULL;
@@ -601,11 +586,6 @@ void homa_dispatch_pkts(struct sk_buff *skb)
 					INC_METRIC(unknown_rpcs, 1);
 				goto discard;
 			}
-		} else {
-			if (h->type == DATA ||
-			    h->type == GRANT ||
-			    h->type == BUSY)
-				rpc->silent_ticks = 0;
 		}
 #else /* See strip.py */
 		if (unlikely(!rpc)) {
@@ -617,10 +597,6 @@ void homa_dispatch_pkts(struct sk_buff *skb)
 					   ntohs(h->sport));
 				goto discard;
 			}
-		} else {
-			if (h->type == DATA ||
-			    h->type == BUSY)
-				rpc->silent_ticks = 0;
 		}
 #endif /* See strip.py */
 
@@ -645,12 +621,8 @@ void homa_dispatch_pkts(struct sk_buff *skb)
 			break;
 		case BUSY:
 			INC_METRIC(packets_received[BUSY - DATA], 1);
-			tt_record2("received BUSY for id %d, peer 0x%x",
-				   id, tt_addr(rpc->route->peer->addr));
-			/* Nothing to do for these packets except reset
-			 * silent_ticks, which happened above.
-			 */
-			goto discard;
+			homa_busy_pkt(skb, rpc);
+			break;
 #ifndef __STRIP__ /* See strip.py */
 		case CUTOFFS:
 			INC_METRIC(packets_received[CUTOFFS - DATA], 1);
@@ -665,12 +637,6 @@ void homa_dispatch_pkts(struct sk_buff *skb)
 			INC_METRIC(packets_received[ACK - DATA], 1);
 			homa_ack_pkt(skb, hsk, rpc);
 			break;
-#ifndef __STRIP__ /* See strip.py */
-		case START_MSG:
-			INC_METRIC(packets_received[START_MSG - DATA], 1);
-			homa_start_msg_pkt(skb, rpc);
-			break;
-#endif /* See strip.py */
 		default:
 			INC_METRIC(unknown_packet_types, 1);
 			goto discard;
@@ -681,6 +647,15 @@ discard:
 		kfree_skb(skb);
 	}
 	if (rpc) {
+		/* Hand off packets for copying to user space: do it only at
+		 * the end of a batch to avoid contending for the RPC lock with
+		 * the copying thread.
+		 */
+		if (skb_queue_len(&rpc->msgin.packets) != 0 &&
+		    !test_bit(RPC_PKTS_READY, &rpc->flags)) {
+			set_bit(RPC_PKTS_READY, &rpc->flags);
+			homa_rpc_handoff(rpc);
+		}
 		IF_NO_STRIP(homa_grant_check_rpc(rpc));
 		homa_rpc_put(rpc);
 		homa_rpc_unlock(rpc);
@@ -730,6 +705,7 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 		   homa_local_id(h->common.sender_id),
 		   tt_addr(rpc->route->peer->addr), ntohl(h->offset),
 		   ntohl(h->msg_length));
+	rpc->silent_ticks = 0;
 
 	if (rpc->state != RPC_INCOMING && homa_is_client(rpc->id)) {
 		if (unlikely(rpc->state != RPC_OUTGOING))
@@ -737,8 +713,10 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 		INC_METRIC(responses_received, 1);
 		rpc->state = RPC_INCOMING;
 #ifndef __STRIP__ /* See strip.py */
+		tt_record2("Incoming message for id %d has %d unscheduled bytes",
+			   rpc->id, ntohl(h->incoming));
 		if (homa_message_in_init(rpc, ntohl(h->msg_length),
-					 ntohl(h->msg_length)) != 0) {
+					 ntohl(h->incoming)) != 0) {
 #else /* See strip.py */
 		if (homa_message_in_init(rpc, ntohl(h->msg_length)) != 0) {
 #endif /* See strip.py */
@@ -773,7 +751,7 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	}
 
 #ifndef __STRIP__ /* See strip.py */
-	if (ntohs(h->cutoff_version) != homa->cutoff_version) {
+	if (ntohs(h->cutoff_version) != (u16)homa->cutoff_version) {
 		/* The sender has out-of-date cutoffs. Note: we may need
 		 * to resend CUTOFFS packets if one gets lost, but we don't
 		 * want to send multiple CUTOFFS packets when a stream of
@@ -799,20 +777,9 @@ void homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 
 	drop_reason = homa_add_packet(rpc, skb);
 
-	if (skb_queue_len(&rpc->msgin.packets) != 0 &&
-	    !test_bit(RPC_PKTS_READY, &rpc->flags)) {
-		set_bit(RPC_PKTS_READY, &rpc->flags);
-		homa_rpc_handoff(rpc);
-	}
-
 handle_ack:
-	/* It's important to handle acks *after* calling homa_add_packet.
-	 * Otherwise we can end up with extraneous handoffs: we have to release
-	 * the RPC lock to handle acks, but that could allow some other thread
-	 * to receive a previous handoff made by homa_rpc_alloc_server, even
-	 * though the packet hasn't been added to the RPC. If this happens
-	 * the call to homa_rpc_handoff above will have to make an additional
-	 * handoff.
+	/* Handling acks releases the RPC lock, so the packet is queued
+	 * first: a thread that copies from the RPC meanwhile will find it.
 	 */
 	if (h->ack.client_id) {
 		const struct in6_addr saddr = skb_canonical_ipv6_saddr(skb);
@@ -836,9 +803,15 @@ void homa_grant_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	struct homa_grant_hdr *h = homa_header(skb);
 	u32 new_offset = ntohl(h->offset);
 
+	if (unlikely(h->priority >= HOMA_MAX_PRIORITIES)) {
+		INC_METRIC(malformed_packets, 1);
+		goto done;
+	}
+
 	tt_record4("processing grant for id %llu, offset %d, priority %d, increment %d",
 		   homa_local_id(h->common.sender_id), ntohl(h->offset),
 		   h->priority, new_offset - rpc->msgout.granted);
+	rpc->silent_ticks = 0;
 	if (rpc->state == RPC_OUTGOING) {
 		if (new_offset > rpc->msgout.granted)
 			rpc->msgout.granted = min_t(u32, new_offset,
@@ -846,6 +819,7 @@ void homa_grant_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 		rpc->msgout.priority = h->priority;
 		homa_xmit_data(rpc);
 	}
+done:
 	consume_skb(skb);
 }
 #endif /* See strip.py */
@@ -866,9 +840,16 @@ void homa_resend_pkt(struct sk_buff *skb, struct homa_rpc *rpc,
 	struct homa_resend_hdr *h = homa_header(skb);
 	int offset = ntohl(h->offset);
 	int length = ntohl(h->length);
-	int end = offset + length;
 	struct homa_busy_hdr busy;
 	int tx_end;
+	int end;
+
+#ifndef __STRIP__ /* See strip.py */
+	if (unlikely(h->priority >= HOMA_MAX_PRIORITIES)) {
+		INC_METRIC(malformed_packets, 1);
+		goto done;
+	}
+#endif /* See strip.py */
 
 	/* See the comment "Homa Retransmission Strategy" at the beginning
 	 * of homa_timer.c for info about the overall strategy for retrying
@@ -891,6 +872,15 @@ void homa_resend_pkt(struct sk_buff *skb, struct homa_rpc *rpc,
 		   rpc->id, offset, length);
 #endif /* See strip.py */
 
+	if (rpc->state == RPC_OUTGOING)
+		/* A RESEND packet for an outgoing message is a sign of
+		 * progress; a RESEND packet for an incoming message is not
+		 * (if we are the server and the client sends RESEND, we can't
+		 * reset silent_ticks since that could keep us from sending
+		 * our own RESEND to retransmit lost packets).
+		 */
+		rpc->silent_ticks = 0;
+
 	tx_end = homa_rpc_tx_end(rpc);
 	if (!homa_is_client(rpc->id) && !homa_rpc_msgout_complete(rpc)) {
 		/* We are the server for this RPC and don't yet have a
@@ -903,17 +893,22 @@ void homa_resend_pkt(struct sk_buff *skb, struct homa_rpc *rpc,
 		goto done;
 	}
 
+	if (offset < 0 || offset > rpc->msgout.length) {
+		INC_METRIC(malformed_packets, 1);
+		goto done;
+	}
 	if (length == -1) {
-		/* The other side has not received any data for the message.
-		 * Retransmit everything we previously sent.
+		/* The other side has not received any data for the
+		 * message. Retransmit everything we previously sent.
 		 */
-#ifndef __STRIP__ /* See strip.py */
-		if (rpc->msgout.granted == 0) {
-			homa_xmit_start_msg(rpc, rpc->msgout.length);
-			goto done;
-		}
-#endif /* See strip.py */
 		end = tx_end;
+	} else if (length < 0) {
+		INC_METRIC(malformed_packets, 1);
+		goto done;
+	} else if (length > rpc->msgout.length - offset) {
+		end = rpc->msgout.length;
+	} else {
+		end = offset + length;
 	}
 
 	/* This is now the "normal" case where we need to transmit packets
@@ -931,8 +926,6 @@ void homa_resend_pkt(struct sk_buff *skb, struct homa_rpc *rpc,
 		 * granted previously.
 		 */
 		rpc->msgout.granted = end;
-		if (rpc->msgout.granted > rpc->msgout.length)
-			rpc->msgout.granted = rpc->msgout.length;
 		homa_xmit_data(rpc);
 	}
 #endif /* See strip.py */
@@ -966,6 +959,7 @@ void homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 	if (homa_is_client(rpc->id)) {
 		if (rpc->state == RPC_OUTGOING) {
 			int tx_end = homa_rpc_tx_end(rpc);
+			IF_NO_STRIP(int p);
 
 			/* It appears that everything we've already transmitted
 			 * has been lost; retransmit it. See the comment
@@ -976,13 +970,10 @@ void homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 				   rpc->id, tt_addr(rpc->route->peer->addr),
 				   rpc->dport, tx_end);
 #ifndef __STRIP__ /* See strip.py */
-			if (rpc->msgout.granted == 0) {
-				homa_xmit_start_msg(rpc, rpc->msgout.length);
-				goto done;
-			}
-			rpc->msgout.retrans_priority = homa_unsched_priority(
-				rpc->hsk->homa, rpc->route->peer,
-				rpc->msgout.length);
+			p = homa_unsched_priority(rpc->hsk->homa,
+						  rpc->route->peer,
+						  rpc->msgout.length);
+			rpc->msgout.retrans_priority = p;
 #endif /* See strip.py */
 			homa_resend_data(rpc, 0, tx_end);
 			goto done;
@@ -1010,6 +1001,24 @@ void homa_rpc_unknown_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
 #endif /* See strip.py */
 	}
 done:
+	consume_skb(skb);
+}
+
+/**
+ * homa_busy_pkt() - Handler for incoming RPC_BUSY packets.
+ * @skb:     Incoming packet; size known to be large enough for the header.
+ *           This function now owns the packet.
+ * @rpc:     Information about the RPC corresponding to this packet. Must
+ *           be locked by caller.
+ */
+void homa_busy_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
+	__must_hold(rpc->bucket->lock)
+{
+	tt_record2("received BUSY for id %d, peer 0x%x", rpc->id,
+		   tt_addr(rpc->route->peer->addr));
+
+	/* Nothing to do here except clear silent_ticks. */
+	rpc->silent_ticks = 0;
 	consume_skb(skb);
 }
 
@@ -1085,9 +1094,8 @@ void homa_need_ack_pkt(struct sk_buff *skb, struct homa_sock *hsk,
 	ack.common.sport = h->dport;
 	ack.common.dport = h->sport;
 	ack.common.sender_id = cpu_to_be64(id);
-	ack.num_acks = htons(homa_peer_get_acks(route->peer,
-						HOMA_MAX_ACKS_PER_PKT,
-						ack.acks));
+	ack.num_acks = htons(homa_route_get_acks(route, HOMA_MAX_ACKS_PER_PKT,
+						 ack.acks));
 	if (rpc)
 		homa_rpc_unlock(rpc);
 	__homa_xmit_control(&ack, sizeof(ack), route, hsk);
@@ -1131,50 +1139,6 @@ void homa_ack_pkt(struct sk_buff *skb, struct homa_sock *hsk,
 		   homa_local_id(h->common.sender_id), tt_addr(saddr), count);
 	consume_skb(skb);
 }
-
-#ifndef __STRIP__ /* See strip.py */
-/**
- * homa_start_msg_pkt() - Handler for incoming START_MSG packets
- * @skb:     Incoming packet; size known to be large enough for the header.
- *           This function now owns the packet.
- * @rpc:     Information about the RPC corresponding to this packet.
- *           Must be locked by the caller.
- */
-void homa_start_msg_pkt(struct sk_buff *skb, struct homa_rpc *rpc)
-	__must_hold(rpc->bucket->lock)
-{
-	struct homa_start_msg_hdr *h = homa_header(skb);
-
-	tt_record2("processing START_MSG for id %d, msg_length %d",
-		   homa_local_id(h->common.sender_id),
-		   ntohl(h->msg_length));
-
-	/* Check for (and handle) the beginning of a response message. */
-	if (rpc->state == RPC_OUTGOING && homa_is_client(rpc->id)) {
-		INC_METRIC(responses_received, 1);
-		rpc->state = RPC_INCOMING;
-
-		/* No need to check for errors here (there's nothing to
-		 * do if one happens).
-		 */
-		homa_message_in_init(rpc, ntohl(h->msg_length), 0);
-	}
-
-	/* If this is a retransmission, return a BUSY so the sender knows
-	 * we know about the message.
-	 */
-	if (test_bit(RPC_GOT_START_MSG, &rpc->flags)) {
-		struct homa_busy_hdr busy;
-
-		tt_record2("sending BUSY response to START_MSG, id %d, state %d",
-			   rpc->id, rpc->state);
-		homa_xmit_control(BUSY, &busy, sizeof(busy), rpc);
-	}
-	set_bit(RPC_GOT_START_MSG, &rpc->flags);
-
-	consume_skb(skb);
-}
-#endif /* See strip.py */
 
 /**
  * homa_wait_private() - Waits until the response has been received for
@@ -1289,10 +1253,10 @@ struct homa_rpc *homa_wait_shared(struct homa_sock *hsk, int nonblocking)
 	 * RPC is ready for the application.
 	 */
 	while (1) {
-		homa_sock_lock(hsk);
+		homa_sock_recv_lock(hsk);
 		if (hsk->shutdown) {
 			rpc = ERR_PTR(-ESHUTDOWN);
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 			goto done;
 		}
 		if (!list_empty(&hsk->ready_rpcs)) {
@@ -1309,10 +1273,10 @@ struct homa_rpc *homa_wait_shared(struct homa_sock *hsk, int nonblocking)
 				 */
 				hsk->sock.sk_data_ready(&hsk->sock);
 			}
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 		} else if (nonblocking) {
 			rpc = ERR_PTR(-EAGAIN);
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 			IF_NO_STRIP(avail_immediately = 0);
 
 			/* This is a good time to cleanup dead RPCS. */
@@ -1320,7 +1284,7 @@ struct homa_rpc *homa_wait_shared(struct homa_sock *hsk, int nonblocking)
 			goto done;
 		} else {
 			homa_interest_init_shared(&interest, hsk);
-			homa_sock_unlock(hsk);
+			homa_sock_recv_unlock(hsk);
 			result = homa_interest_wait(&interest);
 #ifndef __STRIP__ /* See strip.py */
 			avail_immediately = 0;
@@ -1391,9 +1355,9 @@ void homa_rpc_handoff(struct homa_rpc *rpc)
 	/* Shared RPC; if there is a waiting thread, hand off the RPC;
 	 * otherwise enqueue it.
 	 */
-	homa_sock_lock(hsk);
+	homa_sock_recv_lock(hsk);
 	if (hsk->shutdown) {
-		homa_sock_unlock(hsk);
+		homa_sock_recv_unlock(hsk);
 		return;
 	}
 	if (!list_empty(&hsk->interests)) {
@@ -1408,7 +1372,7 @@ void homa_rpc_handoff(struct homa_rpc *rpc)
 		tt_record2("homa_rpc_handoff queued id %d for port %d",
 			   rpc->id, hsk->port);
 	}
-	homa_sock_unlock(hsk);
+	homa_sock_recv_unlock(hsk);
 }
 
 #ifndef __STRIP__ /* See strip.py */

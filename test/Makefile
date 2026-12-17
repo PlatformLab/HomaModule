@@ -60,6 +60,7 @@ TEST_SRCS :=  unit_homa_incoming.c \
 	      unit_homa_tx_pool.c \
 	      unit_homa_udp_tunnel.c \
 	      unit_homa_utils.c \
+	      unit_homa_wire.c \
 	      unit_timetrace.c
 ifeq ($(__STRIP__),)
 TEST_SRCS +=  unit_homa_grant.c \
@@ -210,3 +211,15 @@ clean:
 # prints the value of a make variable.
 print-%:
 	@echo $* = $($*)
+
+# User-space receiver tests can run without a kernel build tree.
+receiver_unit: unit_homa_receiver.cc ../homa_receiver.cc ../homa_receiver.h ../homa.h
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -g -I.. \
+		-fsanitize=address,undefined -fno-omit-frame-pointer \
+		unit_homa_receiver.cc ../homa_receiver.cc -o $@
+
+receiver_test: receiver_unit
+	./receiver_unit
+
+CLEANS += receiver_unit
+.PHONY: receiver_test

@@ -24,6 +24,9 @@
 int homa_init(struct homa *homa)
 {
 	int err;
+#ifdef __STRIP__ /* See strip.py */
+	u64 usecs;
+#endif /* See strip.py */
 
 	IF_NO_STRIP(int i);
 
@@ -32,6 +35,9 @@ int homa_init(struct homa *homa)
 	atomic64_set(&homa->next_outgoing_id, 2);
 	homa->link_mbps = 25000;
 #ifndef __STRIP__ /* See strip.py */
+	spin_lock_init(&homa->tx_lock);
+	INIT_LIST_HEAD(&homa->tx_inactive_rpcs);
+	INIT_WORK(&homa->tx_activate_work, homa_tx_activate_worker);
 	homa->qshared = homa_qdisc_shared_alloc();
 	if (IS_ERR(homa->qshared)) {
 		err = PTR_ERR(homa->qshared);
@@ -81,20 +87,20 @@ int homa_init(struct homa *homa)
 	 * this variable.
 	 */
 	homa->cutoff_version = 0;
-#else
+#else /* __UNIT_TEST__ */
 	homa->cutoff_version = 1;
-#endif
+#endif /* __UNIT_TEST__ */
 #endif /* See strip.py */
 	homa->resend_ticks = 5;
 	homa->resend_interval = 5;
 	homa->timeout_ticks = 100;
-	homa->timeout_resends = 5;
 	homa->request_ack_ticks = 2;
 	homa->dead_frags_limit = 100;
 #ifndef __STRIP__ /* See strip.py */
 	homa->verbose = 0;
 #endif /* See strip.py */
 	homa->max_gso_size = 1000;
+	IF_NO_STRIP(homa->max_active_sched_tx = 20);
 	homa->wmem_max = 100000000;
 #ifndef __STRIP__ /* See strip.py */
 	homa->max_gro_skbs = 20;
@@ -104,7 +110,8 @@ int homa_init(struct homa *homa)
 #endif /* See strip.py */
 	homa->bpage_lease_usecs = 10000;
 #ifdef __STRIP__ /* See strip.py */
-	homa->bpage_lease_cycles = homa->bpage_lease_usecs  * 2500;
+	usecs = homa->bpage_lease_usecs;
+	homa->bpage_lease_cycles = homa_usecs_to_cycles(usecs);
 #endif /* See strip.py */
 #ifndef __STRIP__ /* See strip.py */
 	homa_incoming_sysctl_changed(homa);
@@ -131,7 +138,12 @@ void homa_destroy(struct homa *homa)
 		kfree(homa->socktab);
 		homa->socktab = NULL;
 	}
+
 #ifndef __STRIP__ /* See strip.py */
+	/* Ending all RPCs (above) empties tx_inactive_rpcs, so
+	 * tx_activate_work can't be queued after this.
+	 */
+	cancel_work_sync(&homa->tx_activate_work);
 	if (homa->grant) {
 		homa_grant_free(homa->grant);
 		homa->grant = NULL;
@@ -188,6 +200,8 @@ void homa_prios_changed(struct homa *homa)
 {
 	int i;
 
+	if (homa->num_priorities < 1)
+		homa->num_priorities = 1;
 	if (homa->num_priorities > HOMA_MAX_PRIORITIES)
 		homa->num_priorities = HOMA_MAX_PRIORITIES;
 
@@ -211,7 +225,13 @@ void homa_prios_changed(struct homa *homa)
 			break;
 		}
 	}
-	homa->cutoff_version++;
+	/* cutoff_version travels in a 16-bit field, so keep it in that
+	 * range; skip 0, which is the version of a peer that has never
+	 * received our cutoffs.
+	 */
+	homa->cutoff_version = (homa->cutoff_version + 1) & 0xffff;
+	if (homa->cutoff_version == 0)
+		homa->cutoff_version = 1;
 }
 #endif /* See strip.py */
 
@@ -226,4 +246,32 @@ void homa_spin(int ns)
 	end = homa_clock() + homa_ns_to_cycles(ns);
 	while (homa_clock() < end)
 		cpu_relax();
+}
+
+/**
+ * next_int_from_string() - Extract the next integer value from a string.
+ * @p:       Pointer to string pointer; on return, advanced to refer to
+ *           the first character after the end of the integer value.
+ *           A final value of NULL means the end of the string was
+ *           reached.
+ * @value:   The integer value is stored here.
+ * Return:   0 on success (or end of string), otherwise a negative errno.
+ *           -ENOMSG means there was nothing in the string besides separators.
+ */
+int next_int_from_string(char **p, int *value)
+{
+	char *token;
+	int err;
+
+	while (1) {
+		token = strsep(p, " \t\n");
+		if (!token)
+			return -ENOMSG;
+		if (*token == '\0')
+			continue;
+		err = kstrtoint(token, 0, value);
+		if (err != 0)
+			return err;
+		return 0;
+	}
 }

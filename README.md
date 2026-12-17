@@ -100,6 +100,15 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
   using IP protocol 146 on the wire, applications still open Homa sockets
   with IPPROTO_HOMA. TCP hijacking has been removed. Peers must run the
   same version of Homa.
+- December 2026: CP_NODES environment variable can now be used to specify
+  arbitrary node names for cp_node, cperf, and cp_bench.
+- December 2026: sendmsg API change: msg_controllen must now be
+  sizeof(struct homa_sendmsg_args) (it used to be 0). sendmsg no longer
+  overwrites the id field; instead, it stores the id of a new RPC at the
+  address given by the id_out field. To preserve the old behavior, make
+  the id_out field point to the id field. See man/sendmsg.2 for details.
+- November 2026: Backed out the protocol change immediately below
+  (addition of START_MSG, etc.)
 - September 2026: Protocol change in granting mechanism. Messages that
   require grants are now completely scheduled (no initial unscheduled
   packets are sent). A new packet type, START_MSG, has been introduced

@@ -329,7 +329,9 @@ def scan(file: str) -> list[str]:
                 in_unit = None
                 continue
             if line.startswith('#else /* __UNIT_TEST__ */'):
-                in_unit = 'else'
+                # Keep the side that isn't for unit tests (after
+                # '#ifndef __UNIT_TEST__' that is the first side).
+                in_unit = 'if' if in_unit == 'else' else 'else'
                 continue
             if in_unit == 'if':
                 continue
@@ -378,7 +380,9 @@ def scan(file: str) -> list[str]:
                         print('%s:%d: stripping creates empty block' %
                                 (file, line_num), file=sys.stderr)
                         exit_code = 1
-                    if statements_in_block == 1:
+                    # Keep braces before "else": a nested "if" could take it.
+                    if (statements_in_block == 1 and
+                            not pline.startswith('} else')):
                         slines[open_index] = remove_open(slines[open_index])
                         line = remove_close(line)
                         if not line.strip():

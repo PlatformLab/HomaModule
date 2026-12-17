@@ -36,6 +36,14 @@ public:
 	receiver(int fd, void *buf_regio);
 	~receiver();
 
+	/* Not copyable or movable: @hdr points into this object (at
+	 * @control and @source), and a copy would return the same bpages
+	 * to Homa twice when both objects are destroyed. Use a pointer
+	 * (e.g. std::unique_ptr) to share or store receivers.
+	 */
+	receiver(const receiver &) = delete;
+	receiver &operator=(const receiver &) = delete;
+
 	/**
 	 * homa::receiver::contiguous() - Return a count of the number
 	 * of contiguous bytes that are available in the current message
@@ -45,7 +53,7 @@ public:
 	 */
 	inline size_t contiguous(size_t offset) const
 	{
-		if (static_cast<ssize_t>(offset) >= msg_length)
+		if (msg_length < 0 || offset >= static_cast<size_t>(msg_length))
 			return 0;
 		if ((offset >> HOMA_BPAGE_SHIFT) == (control.num_bpages - 1))
 			return msg_length - offset;
@@ -83,7 +91,8 @@ public:
 	inline T* get(size_t offset, T* storage = nullptr) const {
 		int buf_num = offset >> HOMA_BPAGE_SHIFT;
 
-		if (static_cast<ssize_t>(offset + sizeof(T)) > msg_length)
+		if (msg_length < 0 || offset > static_cast<size_t>(msg_length)
+		    || sizeof(T) > static_cast<size_t>(msg_length) - offset)
 			return nullptr;
 		if (contiguous(offset) >= sizeof(T))
 			return reinterpret_cast<T*>(buf_region
@@ -123,7 +132,7 @@ public:
 		return msg_length;
 	}
 
-	size_t receive(int flags, uint64_t id);
+	ssize_t receive(int flags, uint64_t id);
 	void release(void);
 
 	/**

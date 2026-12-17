@@ -1,4 +1,4 @@
-.TH SENDMSG 2 2023-11-2 "Homa" "Linux Programmer's Manual"
+.TH SENDMSG 2 2026-12-08 "Homa" "Linux Programmer's Manual"
 .SH NAME
 sendmsg \- send a Homa request or response message
 .SH SYNOPSIS
@@ -30,13 +30,12 @@ argument must point to a structure of the following type:
 .EX
 struct msghdr {
     void         *msg_name;       /* Address of destination (sockaddr_in
-                                   * or sockaddr_in6).
+                                   * or sockaddr_in6). */
     socklen_t     msg_namelen;    /* Size of address. */
     struct iovec *msg_iov;        /* Message contents: one or more extents. */
     size_t        msg_iovlen;     /* Number of elements in msg_iov. */
     void         *msg_control;    /* Address of homa_sendmsg_args struct. */
-    size_t        msg_controllen; /* Must always be zero (if not, sendmsg will
-                                   * fail with EINVAL, for arcane reasons). */
+    size_t        msg_controllen; /* Must be sizeof(struct homa_sendmsg_args). */
     int           msg_flags;      /* Not used by Homa. */
 };
 .EE
@@ -55,10 +54,14 @@ field must refer to a structure of the following type:
 .vs -2
 .EX
 struct homa_sendmsg_args {
-    uint64_t id;                  /* RPC identifier. */
+    __u64 id;                     /* Identifier of RPC to respond to, or 0 for
+                                   * requests. */
     __u64 completion_cookie;      /* For requests only; value to return
                                    * along with response. */
+    __u64 id_out;                 /* If id is 0, identifier of new RPC will be
+                                   * stored here (if nonzero). */
     __u32 flags;                  /* OR'ed combination of bits. */
+    __u32 reserved;               /* Must be zero. */
 };
 .EE
 .vs +2
@@ -69,19 +72,23 @@ If the
 .B id
 field of the
 .B homa_sendmsg_args
-is initially 0, then a new RPC will be created and a request message
+is 0, then a new RPC will be created and a request message
 will be sent as described by
 .I msg\c
 ->\c
 .B msg_name
 and
 .IR msg ->\c
-.BR msg_iov ;
-the
+.BR msg_iov .
+The new RPC is assigned a unique identifier, which will be stored
+at the address given by
+.B id_out
+if it is nonzero (if you wish,
+.B id_out
+can refer to the
 .B id
-field will be overwritten with the identifier of the new RPC, which is
-unique among all RPCs initiated via
-.IR sockfd .
+field of the
+.BR homa_sendmsg_args ).
 This identifier can be used to wait for the response with
 .BR recvmsg .
 If
@@ -91,10 +98,12 @@ uniquely by
 .B id
 and
 .IR msg ->\c
-.BR msg_name .
+.BR msg_name ;
+.B id_out
+is ignored.
 .PP
 The
-.B id
+.B flags
 field of
 .B homa_sendmsg_args
 contains an OR'ed collection of bits. At present only a single
@@ -102,7 +111,7 @@ flag bit is supported.
 .TP
 .B HOMA_SENDMSG_PRIVATE
 Ignored when sending responses
-.RB ( id " is 0)."
+.RB ( id " is nonzero)."
 For requests, this bit will mark the RPC as
 .IR private .
 The response for a
@@ -129,13 +138,20 @@ flag is set for the socket using
 .BR fcntl
 then
 .B sendmsg
-will will fail with an
+will fail with an
 .I errno
 value of
 .BR EAGAIN
 instead of blocking.
 .SH RETURN VALUE
-The return value is 0 for success and -1 if an error occurred.
+If the message was successfully accepted for transmission the return value is
+the length of the message. If an error occurred the return value is -1.
+If the message is a response but there is no RPC corresponding to
+.B id
+and
+.IR msg ->\c
+.BR msg_name
+then the system call has no effect and 0 is returned.
 .SH ERRORS
 .PP
 When
@@ -157,13 +173,22 @@ or
 is not a valid open file descriptor.
 .TP
 .B EFAULT
-An invalid user space address was specified for an argument.
+An invalid user space address was specified for an argument (including
+.BR id_out ).
 .TP
 .B EINVAL
 The size of the request exceeded
 .B HOMA_MAX_MESSAGE_LENGTH, or
 .I sockfd
-was not a Homa socket, or a nonzero completion cookie was specified
+was not a Homa socket, or
+.I msg\c
+->\c
+.B msg_controllen
+was not
+.BR "sizeof(struct homa_sendmsg_args)" ,
+or unsupported bits were set in
+.BR flags ,
+or a nonzero completion cookie was specified
 for a response message, or the
 .B id
 for a response message does not match an existing RPC for which a
@@ -174,7 +199,7 @@ Memory could not be allocated for internal data structures needed
 for the message.
 .TP
 .B ESHUTDOWN
-The socked has been disabled using
+The socket has been disabled using
 .BR shutdown (2).
 .SH SEE ALSO
 .BR recvmsg (2),

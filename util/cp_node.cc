@@ -38,6 +38,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -76,9 +77,44 @@ bool server_iovec = false;
 int inet_family = AF_INET;
 int server_core = -1;
 int buf_bpages = 1000;
+int service_usecs = 0;
 
 /* Node ids for client to send requests to. */
 std::vector<int> server_ids;
+
+/* Host names for node ids, from the CP_NODES environment variable: entry
+ * N is the name for id N. Empty means CP_NODES isn't set, so id N refers
+ * to host nodeN.
+ */
+std::vector<std::string> node_names;
+
+/**
+ * node_name() - Return the host name for a node.
+ * @id:     Id of the node; must be less than node_names.size() if
+ *          node_names is nonempty.
+ * Return:  Host name for node @id.
+ */
+std::string node_name(int id)
+{
+	if (!node_names.empty())
+		return node_names[id];
+	return "node" + std::to_string(id);
+}
+
+/**
+ * spin() - Busy-wait (keeping the CPU busy) for a given amount of time.
+ * @cycles:   How long to wait, in rdtsc cycles.
+ */
+void spin(uint64_t cycles)
+{
+	uint64_t end;
+
+	if (cycles == 0)
+		return;
+	end = rdtsc() + cycles;
+	while (rdtsc() < end)
+		;
+}
 
 /** @rand_gen: random number generator. */
 static std::mt19937 rand_gen(
@@ -267,7 +303,10 @@ void print_help(const char *name)
 		"If there are no command-line options, then cp_node enters a loop reading\n"
 		"lines from standard input and executing them as commands. The following\n"
 		"commands are supported, each followed by a list of options supported\n"
-		"by that command:\n\n"
+		"by that command.\n\n"
+		"Nodes are identified by integer ids. Id N refers to host nodeN unless\n"
+		"the environment variable CP_NODES is set; it then holds a space-separated\n"
+		"list of host names, where entry N (starting at 0) is the host for id N.\n\n"
 	        "client [options]      Start one or more client threads\n");
 	printf("    --buf-bpages      Number of bpages to allocate in the buffer poool for\n"
 		"                      incoming messages (default: %d)\n",
@@ -280,12 +319,12 @@ void print_help(const char *name)
 	printf("                      (defaults to <protocol>_<workload>)\n");
 	printf("    --first-port      Lowest port number to use for each server (default: \n");
 	printf("                      4000 for Homa, 5000 for TCP)\n");
-	printf("    --first-server    Id of first server node (default: 1, meaning node1)\n");
+	printf("    --first-server    Id of first server node (default: 1)\n");
 	printf("    --gbps            Target network utilization, including only message data,\n"
 		"                      Gbps; 0 means send continuously (default: %.1f)\n",
 			net_gbps);
 	printf("    --id              Id of this node; a value of I >= 0 means requests will\n"
-		"                      not be sent to nodeI (default: -1)\n");
+		"                      not be sent to node I (default: -1)\n");
         printf("    --ipv6            Use IPv6 instead of IPv4\n");
 	printf("    --no-trunc        For TCP, allow messages longer than Homa's limit\n");
 	printf("    --one-way         Make all response messages 100 B, instead of the same\n"\
@@ -343,8 +382,11 @@ void print_help(const char *name)
 	printf("    --port-threads    Number of server threads to service each port\n"
 		"                      (default: %d)\n",
 			port_threads);
-	printf("    --ports           Number of ports to listen on (default: %d)\n\n",
+	printf("    --ports           Number of ports to listen on (default: %d)\n",
 			server_ports);
+	printf("    --service         Spin for this many μsecs after receiving each request\n"
+		"                      before sending its response (default: %d)\n\n",
+			service_usecs);
 	printf("stop [options]        Stop existing client and/or server threads; each\n"
 		"                      option must be either 'clients' or 'servers'\n\n");
 	printf(" tt [options]         Manage time tracing:\n");
@@ -966,7 +1008,7 @@ std::vector<server_metrics *> metrics;
 class homa_server {
 public:
 	homa_server(int port, int id, int inet_family, int num_threads,
-			std::string& experiment);
+			int service_usecs, std::string& experiment);
 	~homa_server();
 	void server(int thread_id, server_metrics *metrics);
 
@@ -981,6 +1023,12 @@ public:
 
 	/**  @experiment: name of the experiment this server is running. */
 	string experiment;
+
+	/**
+	 * @service_cycles: how long to spin after receiving each request
+	 * before sending its response, in rdtsc cycles.
+	 */
+	uint64_t service_cycles;
 
 	/**
 	 * @buf_region: mmapped region of memory in which receive buffers
@@ -1007,14 +1055,17 @@ std::vector<homa_server *> homa_servers;
  * @inet_family:  AF_INET or AF_INET6: determines whether we use IPv4 or IPv6.
  * @num_threads:  How many threads should collctively service requests on
  *                @port.
+ * @service_usecs: How long to spin after receiving each request before
+ *                sending its response, in μsecs.
  * @experiment:   Name of the experiment in which this server is participating.
  */
 homa_server::homa_server(int port, int id, int inet_family, int num_threads,
-		std::string& experiment)
+		int service_usecs, std::string& experiment)
 	: id(id)
         , fd(-1)
         , port(port)
 	, experiment(experiment)
+	, service_cycles(service_usecs*get_cycles_per_sec()/1e06)
         , buf_region(NULL)
         , buf_size(0)
         , threads()
@@ -1146,6 +1197,7 @@ void homa_server::server(int thread_id, server_metrics *metrics)
 			header->length = 100;
 		}
 		header->response = 1;
+		spin(service_cycles);
 
 		num_vecs = 0;
 		offset = 0;
@@ -1182,7 +1234,8 @@ void homa_server::server(int thread_id, server_metrics *metrics)
  */
 class tcp_server {
 public:
-	tcp_server(int port, int id, int num_threads, std::string& experiment);
+	tcp_server(int port, int id, int num_threads, int service_usecs,
+			std::string& experiment);
 	~tcp_server();
 	void accept(int epoll_fd);
 	void read(int fd, int pid);
@@ -1202,6 +1255,12 @@ public:
 
 	/**  @experiment: name of the experiment this server is running. */
 	string experiment;
+
+	/**
+	 * @service_cycles: how long to spin after receiving each request
+	 * before sending its response, in rdtsc cycles.
+	 */
+	uint64_t service_cycles;
 
 	/** @listen_fd: File descriptor for the listen socket. */
 	int listen_fd;
@@ -1246,13 +1305,17 @@ std::vector<tcp_server *> tcp_servers;
  * @id:           Unique identifier for this server.
  * @num_threads:  Number of threads to service this listening socket and
  *                all of the other sockets accepted from it.
+ * @service_usecs: How long to spin after receiving each request before
+ *                sending its response, in μsecs.
  * @experiment:   Name of the experiment in which this server is participating.
  */
-tcp_server::tcp_server(int port, int id, int num_threads,
+tcp_server::tcp_server(int port, int id, int num_threads, int service_usecs,
 		std::string& experiment)
 	: mutex(0)
 	, port(port)
         , id(id)
+	, experiment(experiment)
+	, service_cycles(service_usecs*get_cycles_per_sec()/1e06)
 	, listen_fd(-1)
 	, epoll_fd(-1)
         , epollet((num_threads > 0) ? EPOLLET : 0)
@@ -1535,6 +1598,7 @@ void tcp_server::read(int fd, int pid)
 			header->length = 100;
 		header->response = 1;
 		metrics->bytes_out += header->length;
+		spin(service_cycles);
 		if (!connections[fd]->send_message(header))
 			connections[fd]->set_epoll_events(epoll_fd,
 					EPOLLIN|EPOLLOUT|epollet);
@@ -1649,9 +1713,10 @@ public:
 	std::uniform_int_distribution<int> server_dist;
 
         /**
-	 * @interval_dist: generator for the time intervals between RPCs.
+	 * @interval_dist: generator for the time intervals between RPCs
+	 * (in seconds); empty means send continuously (--gbps 0).
 	 */
-	std::exponential_distribution<double> interval_dist;
+	std::optional<std::exponential_distribution<double>> interval_dist;
 
 	/** @length_dist: Generator of message lengths. */
 	dist_point_gen length_dist;
@@ -1763,23 +1828,22 @@ client::client(int id, std::string& experiment)
 	freeze.clear();
 	first_id.clear();
 	for (int server_id: server_ids) {
-		char host[100];
+		std::string host = node_name(server_id);
 		struct addrinfo hints;
 		struct addrinfo *matching_addresses;
 		sockaddr_in_union *dest;
 
 		if (server_id == node_id)
 			continue;
-		snprintf(host, sizeof(host), "node%d", server_id);
 		memset(&hints, 0, sizeof(struct addrinfo));
 		hints.ai_family = inet_family;
 		hints.ai_socktype = SOCK_DGRAM;
-		int status = getaddrinfo(host, NULL, &hints,
+		int status = getaddrinfo(host.c_str(), NULL, &hints,
 				&matching_addresses);
 		if (status != 0) {
 			log(NORMAL, "FATAL: couldn't look up address "
 					"for %s: %s\n",
-					host, gai_strerror(status));
+					host.c_str(), gai_strerror(status));
 			fatal();
 		}
 		dest = reinterpret_cast<sockaddr_in_union *>
@@ -1803,7 +1867,8 @@ client::client(int id, std::string& experiment)
 	rinfos.resize(2*client_port_max + 5);
 	double avg_length = length_dist.get_mean();
 	double rate = 1e09*(net_gbps/8.0)/(avg_length*client_ports);
-	interval_dist = std::exponential_distribution<double>(rate);
+	if (rate > 0)
+		interval_dist = std::exponential_distribution<double>(rate);
 	requests.resize(server_addrs.size());
 	responses = new std::atomic<uint64_t>[server_addrs.size()];
 	for (size_t i = 0; i < server_addrs.size(); i++)
@@ -1833,14 +1898,14 @@ void client::check_completion(const char *protocol)
 	string server_info;
 	int incomplete = total_requests - total_responses;
 	for (size_t i = 0; i < requests.size(); i++) {
-		char buffer[100];
+		char buffer[300];
 		int diff = requests[i] - responses[i];
 		if (diff == 0)
 			continue;
 		if (!server_info.empty())
 			server_info.append(", ");
-		snprintf(buffer, sizeof(buffer), "node%d.%d: %d",
-				server_conns[i].server,
+		snprintf(buffer, sizeof(buffer), "%s.%d: %d",
+				node_name(server_conns[i].server).c_str(),
 				server_conns[i].server_port, diff);
 		server_info.append(buffer);
 	}
@@ -2257,7 +2322,11 @@ void homa_client::sender()
 		requests[server]++;
 		total_requests++;
 		lag = now - next_start;
-		next_start += interval_dist(rand_gen)*cycles_per_second;
+		if (interval_dist)
+			next_start += (*interval_dist)(rand_gen)
+					*cycles_per_second;
+		else
+			next_start = now;
 		if (receivers_running == 0) {
 			/* There isn't a separate receiver thread; wait for
 			 * the response here. */
@@ -2669,7 +2738,11 @@ void tcp_client::sender()
 			backups++;
 		bytes_sent[server] += header.length;
 		lag = now - next_start;
-		next_start += interval_dist(rand_gen)*cycles_per_second;
+		if (interval_dist)
+			next_start += (*interval_dist)(rand_gen)
+					*cycles_per_second;
+		else
+			next_start = now;
 	}
 }
 
@@ -3200,6 +3273,24 @@ int client_cmd(std::vector<string> &words)
 			server_ids.push_back(first_server + i);
 	}
 
+	/* Make sure all node ids have entries in CP_NODES. */
+	if (!node_names.empty()) {
+		for (int id: server_ids) {
+			if ((id < 0) || (id >= (int) node_names.size())) {
+				printf("Server id %d has no entry in CP_NODES "
+						"(%lu names)\n", id,
+						node_names.size());
+				return 0;
+			}
+		}
+		if (node_id >= (int) node_names.size()) {
+			printf("Node id %d (--id) has no entry in CP_NODES "
+					"(%lu names)\n", node_id,
+					node_names.size());
+			return 0;
+		}
+	}
+
 	client_port_max = client_max/client_ports;
 	if (client_port_max < 1)
 		client_port_max = 1;
@@ -3426,6 +3517,7 @@ int server_cmd(std::vector<string> &words)
 	server_core = -1;
 	server_ports = 1;
 	server_iovec = false;
+	service_usecs = 0;
 
 	for (unsigned i = 1; i < words.size(); i++) {
 		const char *option = words[i].c_str();
@@ -3471,6 +3563,16 @@ int server_cmd(std::vector<string> &words)
 			protocol_string = words[i+1];
 			protocol = protocol_string.c_str();
 			i++;
+		} else if (strcmp(option, "--service") == 0) {
+			if (!parse(words, i+1, &service_usecs, option,
+					"integer"))
+				return 0;
+			if (service_usecs < 0) {
+				printf("Bad value %d for --service: must not "
+						"be negative\n", service_usecs);
+				return 0;
+			}
+			i++;
 		} else {
 			printf("Unknown option '%s'\n", option);
 			return 0;
@@ -3488,7 +3590,7 @@ int server_cmd(std::vector<string> &words)
 		for (int i = 0; i < server_ports; i++) {
 			homa_server *server = new homa_server(first_port + i,
 					i, inet_family, port_threads,
-					experiment);
+					service_usecs, experiment);
 			homa_servers.push_back(server);
 		}
 	} else {
@@ -3496,7 +3598,8 @@ int server_cmd(std::vector<string> &words)
 			first_port = 5000;
 		for (int i = 0; i < server_ports; i++) {
 			tcp_server *server = new tcp_server(first_port + i,
-					i, port_threads, experiment);
+					i, port_threads, service_usecs,
+					experiment);
 			tcp_servers.push_back(server);
 		}
 	}
@@ -3722,6 +3825,15 @@ int main(int argc, char** argv)
 	if (sigaction(SIGSEGV, &action, NULL) != 0)
 		log(VERBOSE, "Couldn't set signal handler for SIGSEGV; "
 				"continuing anyway\n");
+
+	const char *cp_nodes = getenv("CP_NODES");
+	if (cp_nodes) {
+		std::istringstream names(cp_nodes);
+		std::string name;
+
+		while (names >> name)
+			node_names.push_back(name);
+	}
 
 	if ((argc >= 2) && (strcmp(argv[1], "--help") == 0)) {
 		print_help(argv[0]);

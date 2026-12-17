@@ -42,6 +42,7 @@
  * ports; these are allocated automatically by Homa. Port 0 is reserved.
  */
 #define HOMA_MIN_DEFAULT_PORT 0x8000
+#define HOMA_NUM_DEFAULT_PORTS (0x10000 - HOMA_MIN_DEFAULT_PORT)
 
 /**
  * struct homa_sendmsg_args - Provides information needed by Homa's
@@ -49,22 +50,27 @@
  */
 struct homa_sendmsg_args {
 	/**
-	 * @id: (in/out) An initial value of 0 means a new request is
-	 * being sent; nonzero means the message is a reply to the given
-	 * id. If the message is a request, then the value is modified to
-	 * hold the id of the new RPC.
+	 * @id: 0 means a new request is being sent; nonzero means the
+	 * message is a reply to the given id.
 	 */
 	__u64 id;
 
 	/**
-	 * @completion_cookie: (in) Used only for request messages; will be
+	 * @completion_cookie: Used only for request messages; will be
 	 * returned by recvmsg when the RPC completes. Typically used to
 	 * locate app-specific info about the RPC.
 	 */
 	__u64 completion_cookie;
 
 	/**
-	 * @flags: (in) OR-ed combination of bits that control the operation.
+	 * @id_out: Used only for request messages. If nonzero, it is
+	 * the user-space address of a __u64; the id of the new RPC will be
+	 * stored there.
+	 */
+	__u64 id_out;
+
+	/**
+	 * @flags: OR-ed combination of bits that control the operation.
 	 * See below for values.
 	 */
 	__u32 flags;
@@ -317,9 +323,10 @@ struct homa_info {
 
 /* I/O control calls on Homa sockets.*/
 #define HOMAIOCINFO  _IOWR('h', 0x90, struct homa_info)
+#define HOMAIOCRELEASE _IOW('h', 0x91, struct homa_recvmsg_args)
 #ifndef __STRIP__ /* See strip.py */
-#define HOMAIOCABORT  _IOWR('h', 0x91, struct homa_abort_args)
-#define HOMAIOCFREEZE _IO('h', 0x92)
+#define HOMAIOCABORT  _IOWR('h', 0x92, struct homa_abort_args)
+#define HOMAIOCFREEZE _IO('h', 0x93)
 #endif /* See strip.py */
 
 #endif /* _UAPI_LINUX_HOMA_H */

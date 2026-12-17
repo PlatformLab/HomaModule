@@ -48,7 +48,7 @@ FIXTURE_TEARDOWN(homa_peer)
 }
 
 #ifndef __STRIP__ /* See strip.py */
-static void peer_spinlock_hook(char *id)
+static void route_spinlock_hook(char *id)
 {
 	if (strcmp(id, "spin_lock") != 0)
 		return;
@@ -151,13 +151,27 @@ TEST_F(homa_peer, homa_peer_free_net__basics)
 	EXPECT_EQ(1, self->homa.peertab->num_routes);
 	unit_sock_destroy(&hsk2);
 }
+TEST_F(homa_peer, homa_peer_free_net__wait_for_rcu_callbacks)
+{
+	/* The homa_net is freed as soon as homa_peer_free_net returns, so
+	 * the homa_route_free callbacks (which use it) must have finished.
+	 */
+	struct homa_route *route;
+
+	route = homa_route_get(&self->hsk, ip1111);
+	homa_route_release(route);
+	EXPECT_EQ(1, unit_count_peers(&self->homa));
+
+	homa_peer_free_net(self->hnet);
+	EXPECT_EQ(0, unit_count_peers(&self->homa));
+}
 
 TEST_F(homa_peer, homa_route_delete_fn)
 {
 	struct homa_route *route;
 
 	route = homa_route_get(&self->hsk, ip3333);
-	homa_route_delete_fn(route, NULL);
+	homa_route_delete_fn(route, self->homa.peertab);
 	EXPECT_EQ(1, refcount_read(&route->refs));
 	EXPECT_EQ(NULL, route->peer);
 }
@@ -194,6 +208,19 @@ TEST_F(homa_peer, homa_peer_alloc__success)
 	EXPECT_EQ(INT_MAX, peer->unsched_cutoffs[HOMA_MAX_PRIORITIES-2]);
 	EXPECT_EQ(0, peer->cutoff_version);
 #endif /* See strip.py */
+	homa_peer_free(peer);
+}
+TEST_F(homa_peer, homa_peer_alloc__charge_memcg)
+{
+	struct homa_peer *peer;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	unit_log_clear();
+	peer = homa_peer_alloc(&self->hsk, ip1111);
+	ASSERT_FALSE(IS_ERR(peer));
+	EXPECT_STREQ("kmalloc charged to memcg", unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
 	homa_peer_free(peer);
 }
 TEST_F(homa_peer, homa_peer_alloc__kmalloc_error)
@@ -289,6 +316,21 @@ TEST_F(homa_peer, homa_route_alloc__success)
 #endif /* See strip.py */
 	homa_route_free(&route->rcu_head);
 }
+TEST_F(homa_peer, homa_route_alloc__charge_memcg)
+{
+	struct homa_route_key key;
+	struct homa_route *route;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	homa_route_key_init(&key, &self->hsk, ip1111);
+	unit_log_clear();
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_STREQ("kmalloc charged to memcg", unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
+	homa_route_free(&route->rcu_head);
+}
 TEST_F(homa_peer, homa_route_alloc__kmalloc_error)
 {
 	struct homa_route_key key;
@@ -302,6 +344,27 @@ TEST_F(homa_peer, homa_route_alloc__kmalloc_error)
 #ifndef __STRIP__ /* See strip.py */
 	EXPECT_EQ(1, homa_metrics_per_cpu()->peer_kmalloc_errors);
 #endif /* See strip.py */
+}
+TEST_F(homa_peer, homa_route_alloc__secid)
+{
+	struct homa_route_key key;
+	struct homa_route *route;
+
+	/* First try: IPv4 destination. */
+	homa_route_key_init(&key, &self->hsk, self->server_ip);
+	key.secid = 77;
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_EQ(77, route->flow.u.ip4.flowi4_secid);
+	homa_route_free(&route->rcu_head);
+
+	/* Second try: IPv6 destination. */
+	homa_route_key_init(&key, &self->hsk, ip1111);
+	key.secid = 88;
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_EQ(88, route->flow.u.ip6.flowi6_secid);
+	homa_route_free(&route->rcu_head);
 }
 TEST_F(homa_peer, homa_route_alloc__set_saddr_from_socket)
 {
@@ -469,6 +532,20 @@ static void free_hook(char *id)
 			           route_ht_params) == 0)
 		homa_route_free(&hook_route->rcu_head);
 	else
+		FAIL("hook_route wasn't in hash table");
+	hook_route = NULL;
+}
+/* Hook function that removes a route from the hash table without freeing
+ * it.
+ */
+static void unlink_hook(char *id)
+{
+	if (strcmp(id, "spin_lock") != 0 || !hook_route)
+		return;
+
+	if (rhashtable_remove_fast(&hook_peertab->route_ht,
+				   &hook_route->ht_linkage,
+				   route_ht_params) != 0)
 		FAIL("hook_route wasn't in hash table");
 	hook_route = NULL;
 }
@@ -673,6 +750,40 @@ TEST_F(homa_peer, homa_route_gc__no_suitable_candidates)
 	EXPECT_STREQ("", unit_log_get());
 }
 
+TEST_F(homa_peer, homa_route_gc__victim_removed_after_selection)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+	struct homa_route *route;
+
+	jiffies = 300;
+	route = homa_route_get(&self->hsk, ip1111);
+	homa_route_release(route);
+
+	jiffies = peertab->idle_jiffies_max + 1000;
+	peertab->num_routes = peertab->gc_threshold;
+
+	/* Remove the route from the table between victim selection
+	 * and removal.
+	 */
+	unit_hook_register(unlink_hook);
+	hook_route = route;
+	hook_peertab = peertab;
+
+	unit_log_clear();
+	homa_route_gc(peertab);
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_EQ(NULL, hook_route);
+	EXPECT_EQ(1, refcount_read(&route->refs));
+	EXPECT_EQ(1, self->hnet->num_routes);
+	EXPECT_EQ(peertab->gc_threshold, peertab->num_routes);
+	EXPECT_EQ(0, unit_count_routes(&self->homa));
+
+	/* Clean up for the hook's simulated removal. */
+	self->hnet->num_routes = 0;
+	peertab->num_routes = 0;
+	homa_route_release(route);
+}
+
 TEST_F(homa_peer, homa_route_pick_victims__hash_table_wraparound)
 {
 	struct homa_peertab *peertab = self->homa.peertab;
@@ -798,6 +909,22 @@ TEST_F(homa_peer, homa_route_pick_victims__filter_idle_jiffies_max)
 	EXPECT_EQ(routes[2], victims[1]);
 	unit_sock_destroy(&hsk2);
 }
+TEST_F(homa_peer, homa_route_pick_victims__idle_more_than_2_31_jiffies)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+	struct homa_route *routes[1], *victims[5];
+
+	jiffies = 100;
+	routes[0] = homa_route_get(&self->hsk, ip1111);
+	homa_route_release(routes[0]);
+
+	mock_rht_walk_results = (void **)routes;
+	mock_rht_num_walk_results = 1;
+	jiffies = 100 + (1UL << 31) + 50;
+	memset(victims, 0, sizeof(victims));
+	EXPECT_EQ(1, homa_route_pick_victims(peertab, victims, 5));
+	EXPECT_EQ(routes[0], victims[0]);
+}
 TEST_F(homa_peer, homa_route_pick_victims__duplicate_route)
 {
 	struct homa_peertab *peertab = self->homa.peertab;
@@ -904,28 +1031,28 @@ TEST_F(homa_peer, homa_unsched_priority)
 	EXPECT_EQ(3, homa_unsched_priority(&self->homa, &peer, 201));
 }
 
-TEST_F(homa_peer, homa_peer_lock_slow)
+TEST_F(homa_peer, homa_route_lock_slow)
 {
 	struct homa_route *route = homa_route_get(&self->hsk, ip3333);
 
 	ASSERT_NE(NULL, route);
 	mock_clock = 10000;
-	homa_peer_lock(route->peer);
-	EXPECT_EQ(0, homa_metrics_per_cpu()->peer_ack_lock_misses);
-	EXPECT_EQ(0, homa_metrics_per_cpu()->peer_ack_lock_miss_cycles);
-	homa_peer_unlock(route->peer);
+	homa_route_lock(route);
+	EXPECT_EQ(0, homa_metrics_per_cpu()->route_ack_lock_misses);
+	EXPECT_EQ(0, homa_metrics_per_cpu()->route_ack_lock_miss_cycles);
+	homa_route_unlock(route);
 
 	mock_trylock_errors = 1;
-	unit_hook_register(peer_spinlock_hook);
-	homa_peer_lock(route->peer);
-	EXPECT_EQ(1, homa_metrics_per_cpu()->peer_ack_lock_misses);
-	EXPECT_EQ(1000, homa_metrics_per_cpu()->peer_ack_lock_miss_cycles);
-	homa_peer_unlock(route->peer);
+	unit_hook_register(route_spinlock_hook);
+	homa_route_lock(route);
+	EXPECT_EQ(1, homa_metrics_per_cpu()->route_ack_lock_misses);
+	EXPECT_EQ(1000, homa_metrics_per_cpu()->route_ack_lock_miss_cycles);
+	homa_route_unlock(route);
 	homa_route_release(route);
 }
 #endif /* See strip.py */
 
-TEST_F(homa_peer, homa_peer_add_ack)
+TEST_F(homa_peer, homa_route_add_ack)
 {
 	struct homa_rpc *crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING,
 		self->client_ip, self->server_ip, self->server_port,
@@ -936,81 +1063,118 @@ TEST_F(homa_peer, homa_peer_add_ack)
 	struct homa_rpc *crpc3 = unit_client_rpc(&self->hsk, UNIT_OUTGOING,
 		self->client_ip, self->server_ip, self->server_port,
 		103, 100, 100);
-	struct homa_peer *peer = crpc1->route->peer;
+	struct homa_route *route = crpc1->route;
 
-	EXPECT_EQ(0, peer->num_acks);
+	EXPECT_EQ(0, route->num_acks);
 
-	/* Initialize 3 acks in the peer. */
-	peer->acks[0] = (struct homa_ack) {
+	/* Initialize 3 acks in the route. */
+	route->acks[0] = (struct homa_ack) {
 			.server_port = htons(self->server_port),
 			.client_id = cpu_to_be64(90)};
-	peer->acks[1] = (struct homa_ack) {
+	route->acks[1] = (struct homa_ack) {
 			.server_port = htons(self->server_port),
 			.client_id = cpu_to_be64(91)};
-	peer->acks[2] = (struct homa_ack) {
+	route->acks[2] = (struct homa_ack) {
 			.server_port = htons(self->server_port),
 			.client_id = cpu_to_be64(92)};
-	peer->num_acks = 3;
+	route->num_acks = 3;
 
 	/* Add one RPC to unacked (fits). */
 	homa_rpc_lock(crpc1);
-	homa_peer_add_ack(crpc1);
+	homa_route_add_ack(crpc1);
 	homa_rpc_unlock(crpc1);
-	EXPECT_EQ(4, peer->num_acks);
+	EXPECT_EQ(4, route->num_acks);
 	EXPECT_STREQ("server_port 99, client_id 101",
-			unit_ack_string(&peer->acks[3]));
+			unit_ack_string(&route->acks[3]));
 
 	/* Add another RPC to unacked (also fits). */
 	homa_rpc_lock(crpc2);
-	homa_peer_add_ack(crpc2);
+	homa_route_add_ack(crpc2);
 	homa_rpc_unlock(crpc2);
-	EXPECT_EQ(5, peer->num_acks);
+	EXPECT_EQ(5, route->num_acks);
 	EXPECT_STREQ("server_port 99, client_id 102",
-			unit_ack_string(&peer->acks[4]));
+			unit_ack_string(&route->acks[4]));
 
 	/* Third RPC overflows, triggers ACK transmission. */
 	unit_log_clear();
 	mock_xmit_log_verbose = 1;
 	homa_rpc_lock(crpc3);
-	homa_peer_add_ack(crpc3);
+	homa_route_add_ack(crpc3);
 	homa_rpc_unlock(crpc3);
-	EXPECT_EQ(0, peer->num_acks);
+	EXPECT_EQ(0, route->num_acks);
 	EXPECT_STREQ("xmit ACK from 0.0.0.0:32768, dport 99, id 103, acks [sp 99, id 90] [sp 99, id 91] [sp 99, id 92] [sp 99, id 101] [sp 99, id 102]",
 			unit_log_get());
 }
+TEST_F(homa_peer, homa_route_add_ack__separate_bank_per_route)
+{
+	struct homa_rpc *crpc1, *crpc2;
+	struct homa_ack acks[1];
 
-TEST_F(homa_peer, homa_peer_get_acks)
+	/* Two routes to one peer must keep separate banks: the server matches
+	 * an ack by the source address of the packet that carries it.
+	 */
+	self->hsk.sock.sk_mark = 1;
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				 self->server_ip, self->server_port, 101, 100,
+				 100);
+	self->hsk.sock.sk_mark = 2;
+	crpc2 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				 self->server_ip, self->server_port, 103, 100,
+				 100);
+	ASSERT_NE(NULL, crpc1);
+	ASSERT_NE(NULL, crpc2);
+	EXPECT_NE(crpc1->route, crpc2->route);
+	EXPECT_EQ(crpc1->route->peer, crpc2->route->peer);
+
+	homa_rpc_lock(crpc2);
+	homa_route_add_ack(crpc2);
+	homa_rpc_unlock(crpc2);
+	EXPECT_EQ(0, crpc1->route->num_acks);
+	EXPECT_EQ(1, crpc2->route->num_acks);
+	EXPECT_EQ(0, homa_route_get_acks(crpc1->route, 1, acks));
+	EXPECT_EQ(1, homa_route_get_acks(crpc2->route, 1, acks));
+	EXPECT_STREQ("server_port 99, client_id 103", unit_ack_string(&acks[0]));
+
+	homa_rpc_lock(crpc1);
+	homa_route_add_ack(crpc1);
+	homa_rpc_unlock(crpc1);
+	EXPECT_EQ(1, crpc1->route->num_acks);
+	EXPECT_EQ(0, crpc2->route->num_acks);
+	EXPECT_EQ(1, homa_route_get_acks(crpc1->route, 1, acks));
+	EXPECT_STREQ("server_port 99, client_id 101", unit_ack_string(&acks[0]));
+}
+
+TEST_F(homa_peer, homa_route_get_acks)
 {
 	struct homa_route *route = homa_route_get(&self->hsk, ip3333);
-	struct homa_peer *peer = route->peer;
 	struct homa_ack acks[2];
 
-	ASSERT_NE(NULL, peer);
-	EXPECT_EQ(0, peer->num_acks);
+	ASSERT_NE(NULL, route);
+	EXPECT_EQ(0, route->num_acks);
 
 	// First call: nothing available.
-	EXPECT_EQ(0, homa_peer_get_acks(peer, 2, acks));
+	EXPECT_EQ(0, homa_route_get_acks(route, 2, acks));
 
 	// Second call: retrieve 2 out of 3.
-	peer->acks[0] = (struct homa_ack) {
+	route->acks[0] = (struct homa_ack) {
 			.server_port = htons(5000),
 			.client_id = cpu_to_be64(100)};
-	peer->acks[1] = (struct homa_ack) {
+	route->acks[1] = (struct homa_ack) {
 			.server_port = htons(5001),
 			.client_id = cpu_to_be64(101)};
-	peer->acks[2] = (struct homa_ack) {
+	route->acks[2] = (struct homa_ack) {
 			.server_port = htons(5002),
 			.client_id = cpu_to_be64(102)};
-	peer->num_acks = 3;
-	EXPECT_EQ(2, homa_peer_get_acks(peer, 2, acks));
+	route->num_acks = 3;
+	EXPECT_EQ(2, homa_route_get_acks(route, 2, acks));
 	EXPECT_STREQ("server_port 5001, client_id 101",
 			unit_ack_string(&acks[0]));
 	EXPECT_STREQ("server_port 5002, client_id 102",
 			unit_ack_string(&acks[1]));
-	EXPECT_EQ(1, peer->num_acks);
+	EXPECT_EQ(1, route->num_acks);
 
 	// Third call: retrieve final id.
-	EXPECT_EQ(1, homa_peer_get_acks(peer, 2, acks));
+	EXPECT_EQ(1, homa_route_get_acks(route, 2, acks));
 	EXPECT_STREQ("server_port 5000, client_id 100",
 			unit_ack_string(&acks[0]));
 	homa_route_release(route);
@@ -1025,6 +1189,21 @@ TEST_F(homa_peer, homa_peer_update_sysctl_deps)
 	homa_peer_update_sysctl_deps(peertab);
 	EXPECT_EQ(10*HZ, peertab->idle_jiffies_min);
 	EXPECT_EQ(100*HZ, peertab->idle_jiffies_max);
+}
+TEST_F(homa_peer, homa_peer_update_sysctl_deps__clamp_values)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+
+	peertab->gc_threshold = -1;
+	peertab->net_max = -1;
+	peertab->idle_secs_min = -1;
+	peertab->idle_secs_max = INT_MAX;
+	homa_peer_update_sysctl_deps(peertab);
+	EXPECT_EQ(0, peertab->gc_threshold);
+	EXPECT_EQ(0, peertab->net_max);
+	EXPECT_EQ(0, peertab->idle_jiffies_min);
+	EXPECT_EQ(INT_MAX / HZ, peertab->idle_secs_max);
+	EXPECT_EQ(INT_MAX / HZ * HZ, peertab->idle_jiffies_max);
 }
 
 /*--------------------------------------

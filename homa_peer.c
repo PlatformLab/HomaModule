@@ -59,28 +59,28 @@ const struct rhashtable_params route_ht_params = {
 #define OFFSET(field) ((void *)offsetof(struct homa_peertab, field))
 static struct ctl_table peer_ctl_table[] = {
 	{
-		.procname	= "peer_gc_threshold",
+		.procname	= "route_gc_threshold",
 		.data		= OFFSET(gc_threshold),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= homa_peer_dointvec
 	},
 	{
-		.procname	= "peer_idle_secs_min",
+		.procname	= "route_idle_secs_min",
 		.data		= OFFSET(idle_secs_min),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= homa_peer_dointvec
 	},
 	{
-		.procname	= "peer_idle_secs_max",
+		.procname	= "route_idle_secs_max",
 		.data		= OFFSET(idle_secs_max),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= homa_peer_dointvec
 	},
 	{
-		.procname	= "peer_net_max",
+		.procname	= "route_net_max",
 		.data		= OFFSET(net_max),
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
@@ -138,9 +138,9 @@ error:
 }
 
 /**
- * homa_peer_free_net() - Garbage collect all of the peer information
+ * homa_peer_free_net() - Free all of the routes (and hence peers)
  * associated with a particular network namespace.
- * @hnet:    Network namespace whose peers should be freed. There must not
+ * @hnet:    Network namespace whose routes should be freed. There must not
  *           be any active sockets or RPCs for this namespace.
  */
 void homa_peer_free_net(struct homa_net *hnet)
@@ -149,7 +149,6 @@ void homa_peer_free_net(struct homa_net *hnet)
 	struct rhashtable_iter iter;
 	struct homa_route *route;
 
-	spin_lock_bh(&peertab->lock);
 	rhashtable_walk_enter(&peertab->route_ht, &iter);
 	rhashtable_walk_start(&iter);
 	while (1) {
@@ -160,38 +159,38 @@ void homa_peer_free_net(struct homa_net *hnet)
 			continue;
 		if (route->key.hnet != hnet)
 			continue;
-		if (rhashtable_remove_fast(&peertab->route_ht,
-					   &route->ht_linkage,
-					   route_ht_params) == 0) {
-			homa_route_release(route);
-			hnet->num_routes--;
-			peertab->num_routes--;
-		}
+		homa_route_remove(route, peertab);
 	}
 	rhashtable_walk_stop(&iter);
 	rhashtable_walk_exit(&iter);
 	WARN(hnet->num_routes != 0, "%s ended up with hnet->num_routes %d",
 	     __func__, hnet->num_routes);
-	spin_unlock_bh(&peertab->lock);
+
+	/* homa_route_free uses hnet, which will be freed as soon as we
+	 * return, so wait for the callbacks queued above.
+	 */
+	rcu_barrier();
 }
 
 /**
  * homa_route_delete_fn() - This function is invoked for each entry in
  * the route_ht hash table by the rhashtable code when the table is being
  * deleted. It frees its argument.
- * @object:     homa_peer to free.
- * @dummy:      Not used.
+ * @object:     homa_route to free.
+ * @arg:        The homa_peertab containing the route.
  */
-void homa_route_delete_fn(void *object, void *dummy)
-	__must_hold(((struct homa_route *)object)->key.hnet->homa->peertab->lock)
+void homa_route_delete_fn(void *object, void *arg)
 {
+	struct homa_peertab *peertab = arg;
 	struct homa_route *route = object;
 
 	/* Must unlink from the peer here (peertab is going away so
 	 * it won't be safe to do it later, if the reference count doesn't
 	 * drop to zero here).
 	 */
+	spin_lock_bh(&peertab->lock);
 	homa_peer_unlink(route);
+	spin_unlock_bh(&peertab->lock);
 	homa_route_release(route);
 }
 
@@ -206,7 +205,7 @@ void homa_peer_free_peertab(struct homa_peertab *peertab)
 		rhashtable_walk_exit(&peertab->route_ht_iter);
 		rhashtable_free_and_destroy(&peertab->route_ht,
 					    homa_route_delete_fn,
-					    NULL);
+					    peertab);
 		rcu_barrier();
 		rhashtable_destroy(&peertab->peer_ht);
 		peertab->route_ht_valid = false;
@@ -235,16 +234,16 @@ struct homa_peer *homa_peer_alloc(struct homa_sock *hsk,
 {
 	struct homa_peer *peer;
 
-	peer = kzalloc(sizeof(*peer), GFP_ATOMIC);
+	peer = homa_sock_kzalloc(hsk, sizeof(*peer));
 	if (!peer) {
 		INC_METRIC(peer_kmalloc_errors, 1);
-		hsk->error_msg = "couldn't allocate memory for homa_peer";
+		homa_sock_set_msg(hsk,
+				  "couldn't allocate memory for homa_peer");
 		return (struct homa_peer *)ERR_PTR(-ENOMEM);
 	}
 	peer->ht_key.addr = *addr;
 	peer->ht_key.hnet = hsk->hnet;
 	refcount_set(&peer->refs, 1);
-	spin_lock_init(&peer->lock);
 #ifndef __STRIP__ /* See strip.py */
 	peer->unsched_cutoffs[HOMA_MAX_PRIORITIES - 1] = 0;
 	peer->unsched_cutoffs[HOMA_MAX_PRIORITIES - 2] = INT_MAX;
@@ -294,7 +293,7 @@ struct homa_peer *homa_peer_get(struct homa_sock *hsk,
 	key.hnet = hsk->hnet;
 
 	/* Fast path: use existing entry if it exists. */
-	peer = rhashtable_lookup(&peertab->peer_ht, &key, peer_ht_params);
+	peer = rhashtable_lookup_fast(&peertab->peer_ht, &key, peer_ht_params);
 	if (peer) {
 		refcount_inc(&peer->refs);
 		return peer;
@@ -308,8 +307,7 @@ struct homa_peer *homa_peer_get(struct homa_sock *hsk,
 					       &peer->ht_linkage,
 					       peer_ht_params);
 	if (status != 0) {
-		pr_err("homa_peer_get received unexpected error return from rhashtable_lookup_insert_fast");
-		hsk->error_msg = "unexpected error return from rhashtable_lookup_insert_fast";
+		homa_sock_set_msg(hsk, "unexpected error return from rhashtable_lookup_insert_fast");
 		homa_peer_free(peer);
 		return ERR_PTR(status);
 	}
@@ -318,12 +316,11 @@ struct homa_peer *homa_peer_get(struct homa_sock *hsk,
 
 /**
  * homa_route_alloc() - Allocate and initialize a new homa_route.
- * object.
  * @hsk:       Socket for which the homa_route will be used.
  * @key:       Key that will be used for this entry in peertab->route_ht.
  *             Contains the destination address and other information needed
  *             to create a flowi and a dst_entry.
- * Return:     A new homa_route corresdponding to @hsk and @key, or a
+ * Return:     A new homa_route corresponding to @hsk and @key, or a
  *             negative errno if an error occurred. Sets hsk->error_msg on
  *             errors. On success, all fields have been initialized except
  *             @peer; the route has not been inserted in route_ht and its
@@ -336,10 +333,11 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 	struct dst_entry *dst;
 	int err;
 
-	route = kzalloc(sizeof(*route), GFP_ATOMIC);
+	route = homa_sock_kzalloc(hsk, sizeof(*route));
 	if (!route) {
 		INC_METRIC(peer_kmalloc_errors, 1);
-		hsk->error_msg = "couldn't allocate memory for homa_route";
+		homa_sock_set_msg(hsk,
+				  "couldn't allocate memory for homa_route");
 		return ERR_PTR(-ENOMEM);
 	}
 	spin_lock_init(&route->lock);
@@ -348,7 +346,6 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 	route->key = *key;
 
 	/* Find a dst_entry to use for this route. */
-	route->flow.flowi_secid = key->secid;
 	if (ipv6_addr_v4mapped(&route->key.daddr)) {
 		struct rtable *rt;
 
@@ -360,6 +357,7 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 				   key->uid);
 		route->flow.u.ip4.fl4_sport = htons(HOMA_UDP_PORT);
 		route->flow.u.ip4.fl4_dport = htons(HOMA_UDP_PORT);
+		route->flow.u.ip4.flowi4_secid = key->secid;
 		rt = ip_route_output_flow(sock_net(&hsk->sock),
 					  &route->flow.u.ip4, &hsk->sock);
 		if (IS_ERR(rt)) {
@@ -378,20 +376,20 @@ struct homa_route *homa_route_alloc(struct homa_sock *hsk,
 		route->flow.flowi_proto = IPPROTO_UDP;
 		route->flow.u.ip6.fl6_sport = htons(HOMA_UDP_PORT);
 		route->flow.u.ip6.fl6_dport = htons(HOMA_UDP_PORT);
+		route->flow.u.ip6.flowi6_secid = key->secid;
 		dst = ip6_dst_lookup_flow(sock_net(&hsk->sock), &hsk->sock,
-						   &route->flow.u.ip6, NULL);
-		rcu_assign_pointer(route->dst, dst);
-
-		if (IS_ERR(route->dst)) {
-			err = PTR_ERR(route->dst);
+					  &route->flow.u.ip6, NULL);
+		if (IS_ERR(dst)) {
+			err = PTR_ERR(dst);
 			goto error;
 		}
+		rcu_assign_pointer(route->dst, dst);
 		route->dst_cookie = rt6_get_cookie(dst_rt6_info(dst));
 	}
 	INC_METRIC(route_allocs, 1);
 	return route;
 error:
-	hsk->error_msg = "couldn't find route for peer";
+	homa_sock_set_msg(hsk, "couldn't find route for peer");
 	INC_METRIC(peer_route_errors, 1);
 	kfree(route);
 	return ERR_PTR(err);
@@ -428,7 +426,7 @@ void homa_route_free(struct rcu_head *head)
  * Return:      The homa_route associated with @addr, or a negative
  *              errno if an error occurred. On a successful return the
  *              reference count will be incremented for the returned object.
- *              The caller must eventually call homa_peer_route_release to
+ *              The caller must eventually call homa_route_release to
  *              release the reference.
  */
 struct homa_route *homa_route_get(struct homa_sock *hsk,
@@ -454,13 +452,13 @@ struct homa_route *homa_route_get(struct homa_sock *hsk,
 	if (route && refcount_inc_not_zero(&route->refs)) {
 		/* Make sure the route is still valid. */
 		if (dst_check(rcu_dereference_protected(route->dst, 1),
-							route->dst_cookie)) {
+			      route->dst_cookie)) {
 			/* jiffies advances every few ms; an unconditional
 			 * store here dirties the line ~1M times/s under load
 			 * for no extra freshness.
-			*/
-			if (route->access_jiffies != jiffies)
-				route->access_jiffies = jiffies;
+			 */
+			if (READ_ONCE(route->access_jiffies) != jiffies)
+				WRITE_ONCE(route->access_jiffies, jiffies);
 			rcu_read_unlock();
 			return route;
 		}
@@ -485,7 +483,7 @@ struct homa_route *homa_route_get(struct homa_sock *hsk,
 	if (IS_ERR(peer)) {
 		spin_unlock_bh(&peertab->lock);
 		homa_route_free(&route->rcu_head);
-		route = ERR_PTR(PTR_ERR(peer));
+		route = ERR_CAST(peer);
 		return route;
 	}
 	route->peer = peer;
@@ -498,7 +496,7 @@ struct homa_route *homa_route_get(struct homa_sock *hsk,
 						  route_ht_params);
 	if (IS_ERR(other)) {
 		/* Couldn't insert; return the error info. */
-		hsk->error_msg = "rhashtable_lookup_get_insert_key failed in homa_route_get";
+		homa_sock_set_msg(hsk, "rhashtable_lookup_get_insert_key failed in homa_route_get");
 		spin_unlock_bh(&peertab->lock);
 		homa_route_free(&route->rcu_head);
 		route = other;
@@ -510,7 +508,7 @@ struct homa_route *homa_route_get(struct homa_sock *hsk,
 		spin_unlock_bh(&peertab->lock);
 		homa_route_free(&route->rcu_head);
 		route = other;
-		route->access_jiffies = jiffies;
+		WRITE_ONCE(route->access_jiffies, jiffies);
 		tt_record1("homa_route_get encountered race in creating new route for 0x%x",
 			   tt_addr(route_key.daddr));
 	} else {
@@ -538,7 +536,7 @@ void homa_route_remove(struct homa_route *route, struct homa_peertab *peertab)
 		homa_route_release(route);
 		peertab->num_routes--;
 		route->key.hnet->num_routes--;
-		tt_record1("homa_route_remove removed invalid route for 0x%x",
+		tt_record1("homa_route_remove removed route for 0x%x",
 			   tt_addr(route->peer->addr));
 	}
 	spin_unlock_bh(&peertab->lock);
@@ -592,29 +590,18 @@ void homa_route_gc(struct homa_peertab *peertab)
 	int num_victims;
 	int i;
 
-	spin_lock_bh(&peertab->lock);
-	if (peertab->num_routes < peertab->gc_threshold)
-		goto done;
+	if (READ_ONCE(peertab->num_routes) < peertab->gc_threshold)
+		return;
+
+	/* Keeps victims from being freed before they are removed (the
+	 * walk's RCU read lock ends in homa_route_pick_victims).
+	 */
+	rcu_read_lock();
 	num_victims = homa_route_pick_victims(peertab, victims,
 					      EVICT_BATCH_SIZE);
-	if (num_victims == 0)
-		goto done;
-
-	for (i = 0; i < num_victims; i++) {
-		struct homa_route *route = victims[i];
-
-		if (rhashtable_remove_fast(&peertab->route_ht,
-					   &route->ht_linkage,
-					   route_ht_params) == 0) {
-			peertab->num_routes--;
-			route->key.hnet->num_routes--;
-			tt_record1("homa_route_gc removed route for 0x%x",
-				   tt_addr(route->peer->addr));
-			homa_route_release(route);
-		}
-	}
-done:
-	spin_unlock_bh(&peertab->lock);
+	for (i = 0; i < num_victims; i++)
+		homa_route_remove(victims[i], peertab);
+	rcu_read_unlock();
 }
 
 /**
@@ -628,10 +615,11 @@ done:
 int homa_route_pick_victims(struct homa_peertab *peertab,
 			    struct homa_route *victims[], int max_victims)
 {
+	unsigned long access_jiffies;
 	struct homa_route *route;
 	int num_victims = 0;
 	int to_scan;
-	int i, idle;
+	int i;
 
 	/* Scan 2 routes for every potential victim and keep the "best"
 	 * routes for removal.
@@ -664,11 +652,13 @@ int homa_route_pick_victims(struct homa_peertab *peertab,
 		/* Has this route been idle long enough to be candidate for
 		 * eviction?
 		 */
-		idle = jiffies - route->access_jiffies;
-		if (idle < peertab->idle_jiffies_min)
+		access_jiffies = READ_ONCE(route->access_jiffies);
+		if (time_before(jiffies, access_jiffies +
+				peertab->idle_jiffies_min))
 			continue;
-		if (idle < peertab->idle_jiffies_max &&
-		    route->key.hnet->num_routes <= peertab->net_max)
+		if (time_before(jiffies, access_jiffies +
+				peertab->idle_jiffies_max) &&
+		    READ_ONCE(route->key.hnet->num_routes) <= peertab->net_max)
 			continue;
 
 		/* Sort the candidate into the existing list of victims. */
@@ -709,18 +699,18 @@ int homa_route_prefer_evict(struct homa_peertab *peertab,
 	/* Prefer a route whose homa_net is over its limit; if both are either
 	 * over or under, then prefer the route with the longest idle time.
 	 */
-	if (route1->key.hnet->num_routes > peertab->net_max) {
-		if (route2->key.hnet->num_routes <= peertab->net_max)
+	if (READ_ONCE(route1->key.hnet->num_routes) > peertab->net_max) {
+		if (READ_ONCE(route2->key.hnet->num_routes) <= peertab->net_max)
 			return true;
 		else
-			return time_before(route1->access_jiffies,
-					   route2->access_jiffies);
+			return time_before(READ_ONCE(route1->access_jiffies),
+					   READ_ONCE(route2->access_jiffies));
 	}
-	if (route2->key.hnet->num_routes > peertab->net_max)
+	if (READ_ONCE(route2->key.hnet->num_routes) > peertab->net_max)
 		return false;
 	else
-		return time_before(route1->access_jiffies,
-				   route2->access_jiffies);
+		return time_before(READ_ONCE(route1->access_jiffies),
+				   READ_ONCE(route2->access_jiffies));
 }
 
 #ifndef __STRIP__ /* See strip.py */
@@ -772,81 +762,82 @@ void homa_peer_set_cutoffs(struct homa_peer *peer, int c0, int c1, int c2,
 }
 
 /**
- * homa_peer_lock_slow() - This function implements the slow path for
- * acquiring a peer's @lock. It is invoked when the lock isn't
+ * homa_route_lock_slow() - This function implements the slow path for
+ * acquiring a route's @lock. It is invoked when the lock isn't
  * immediately available. It waits for the lock, but also records statistics
  * about the waiting time.
- * @peer:    Peer to  lock.
+ * @route:   Route to lock.
  */
-void homa_peer_lock_slow(struct homa_peer *peer)
-	__acquires(peer->lock)
+void homa_route_lock_slow(struct homa_route *route)
+	__acquires(route->lock)
 {
 	u64 start = homa_clock();
 
-	tt_record("beginning wait for peer lock");
-	spin_lock_bh(&peer->lock);
-	tt_record("ending wait for peer lock");
-	INC_METRIC(peer_ack_lock_misses, 1);
-	INC_METRIC(peer_ack_lock_miss_cycles, homa_clock() - start);
+	tt_record("beginning wait for route lock");
+	spin_lock_bh(&route->lock);
+	tt_record("ending wait for route lock");
+	INC_METRIC(route_ack_lock_misses, 1);
+	INC_METRIC(route_ack_lock_miss_cycles, homa_clock() - start);
 }
 #endif /* See strip.py */
 
 /**
- * homa_peer_add_ack() - Add a given RPC to the list of unacked
- * RPCs for its server. Once this method has been invoked, it's safe
+ * homa_route_add_ack() - Add a given RPC to the list of unacked
+ * RPCs for its route. Once this method has been invoked, it's safe
  * to delete the RPC, since it will eventually be acked to the server.
  * @rpc:    Client RPC that has now completed. Must be locked by caller.
  */
-void homa_peer_add_ack(struct homa_rpc *rpc)
+void homa_route_add_ack(struct homa_rpc *rpc)
 	__must_hold(rpc->bucket->lock)
 {
-	struct homa_peer *peer = rpc->route->peer;
+	struct homa_route *route = rpc->route;
 	struct homa_ack_hdr ack;
 
-	homa_peer_lock(peer);
-	if (peer->num_acks < HOMA_MAX_ACKS_PER_PKT) {
-		peer->acks[peer->num_acks].client_id = cpu_to_be64(rpc->id);
-		peer->acks[peer->num_acks].server_port = htons(rpc->dport);
-		peer->num_acks++;
-		homa_peer_unlock(peer);
+	homa_route_lock(route);
+	if (route->num_acks < HOMA_MAX_ACKS_PER_PKT) {
+		route->acks[route->num_acks].client_id = cpu_to_be64(rpc->id);
+		route->acks[route->num_acks].server_port = htons(rpc->dport);
+		WRITE_ONCE(route->num_acks, route->num_acks + 1);
+		homa_route_unlock(route);
 		return;
 	}
 
-	/* The peer has filled up; send an ACK message to empty it. The
+	/* The route has filled up; send an ACK message to empty it. The
 	 * RPC in the message header will also be considered ACKed.
 	 */
 	INC_METRIC(ack_overflows, 1);
-	memcpy(ack.acks, peer->acks, sizeof(peer->acks));
-	ack.num_acks = htons(peer->num_acks);
-	peer->num_acks = 0;
-	homa_peer_unlock(peer);
+	memcpy(ack.acks, route->acks, sizeof(route->acks));
+	ack.num_acks = htons(route->num_acks);
+	WRITE_ONCE(route->num_acks, 0);
+	homa_route_unlock(route);
 	homa_xmit_control(ACK, &ack, sizeof(ack), rpc);
 }
 
 /**
- * homa_peer_get_acks() - Copy acks out of a peer, and remove them from the
- * peer.
- * @peer:    Peer to check for possible unacked RPCs.
+ * homa_route_get_acks() - Copy acks out of a route, and remove them from the
+ * route.
+ * @route:   Route to check for possible unacked RPCs.
  * @count:   Maximum number of acks to return.
  * @dst:     The acks are copied to this location.
  *
- * Return:   The number of acks extracted from the peer (<= count).
+ * Return:   The number of acks extracted from the route (<= count).
  */
-int homa_peer_get_acks(struct homa_peer *peer, int count, struct homa_ack *dst)
+int homa_route_get_acks(struct homa_route *route, int count,
+			struct homa_ack *dst)
 {
 	/* Don't waste time acquiring the lock if there are no ids available. */
-	if (peer->num_acks == 0)
+	if (READ_ONCE(route->num_acks) == 0)
 		return 0;
 
-	homa_peer_lock(peer);
+	homa_route_lock(route);
 
-	if (count > peer->num_acks)
-		count = peer->num_acks;
-	memcpy(dst, &peer->acks[peer->num_acks - count],
-	       count * sizeof(peer->acks[0]));
-	peer->num_acks -= count;
+	if (count > route->num_acks)
+		count = route->num_acks;
+	memcpy(dst, &route->acks[route->num_acks - count],
+	       count * sizeof(route->acks[0]));
+	WRITE_ONCE(route->num_acks, route->num_acks - count);
 
-	homa_peer_unlock(peer);
+	homa_route_unlock(route);
 	return count;
 }
 
@@ -858,6 +849,12 @@ int homa_peer_get_acks(struct homa_peer *peer, int count, struct homa_ack *dst)
  */
 void homa_peer_update_sysctl_deps(struct homa_peertab *peertab)
 {
+	/* Clamp values to appropriate ranges to avoid errors. */
+	peertab->gc_threshold = max(peertab->gc_threshold, 0);
+	peertab->net_max = max(peertab->net_max, 0);
+	peertab->idle_secs_min = clamp(peertab->idle_secs_min, 0, INT_MAX / HZ);
+	peertab->idle_secs_max = clamp(peertab->idle_secs_max, 0, INT_MAX / HZ);
+
 	peertab->idle_jiffies_min = peertab->idle_secs_min * HZ;
 	peertab->idle_jiffies_max = peertab->idle_secs_max * HZ;
 }
@@ -868,9 +865,11 @@ void homa_peer_update_sysctl_deps(struct homa_peertab *peertab)
  * is invoked to read and write peer-related sysctl values.
  * @table:    sysctl table describing value to be read or written.
  * @write:    Nonzero means value is being written, 0 means read.
- * @buffer:   Address in user space of the input/output data.
- * @lenp:     Not exactly sure.
- * @ppos:     Not exactly sure.
+ * @buffer:   Address in kernel space of the input/output data.
+ * @lenp:     Points to available space in buffer; must be modified to hold
+ *            number of bytes actually read or written.
+ * @ppos:     File pointer; must be incremented by number of bytes read
+ *            or written.
  *
  * Return: 0 for success, nonzero for error.
  */

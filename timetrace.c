@@ -113,7 +113,7 @@ int tt_init(char *proc_file)
 	for (i = 0; i < nr_cpu_ids; i++) {
 		struct tt_buffer *buffer;
 
-		buffer = kmalloc(sizeof(*buffer), GFP_KERNEL);
+		buffer = kvmalloc(sizeof(*buffer), GFP_KERNEL);
 		if (!buffer) {
 			pr_err("tt_init couldn't allocate trace buffer for cpu %d\n",
 			       i);
@@ -192,7 +192,7 @@ void tt_destroy(void)
 			proc_remove(tt_dir_entry);
 	}
 	for (i = 0; i < nr_cpu_ids; i++) {
-		kfree(tt_buffers[i]);
+		kvfree(tt_buffers[i]);
 		tt_buffers[i] = NULL;
 	}
 
@@ -615,12 +615,12 @@ void tt_print_file(char *path)
 	loff_t offset = 0;
 	int err;
 
+	if (!init)
+		return;
 	if (atomic_xchg(&active, 1)) {
 		pr_err("concurrent call to %s aborting\n", __func__);
 		return;
 	}
-	if (!init)
-		return;
 
 	filp = filp_open(path, O_WRONLY | O_CREAT, 0666);
 	if (IS_ERR(filp)) {
@@ -633,9 +633,9 @@ void tt_print_file(char *path)
 	atomic_inc(&tt_freeze_count);
 	tt_find_oldest(pos);
 
-	bytes_used += snprintf(buffer + bytes_used,
-			sizeof(buffer) - bytes_used,
-			"cpu_khz: %llu\n", homa_clock_khz());
+	bytes_used += scnprintf(buffer + bytes_used,
+				sizeof(buffer) - bytes_used,
+				"cpu_khz: %llu\n", homa_clock_khz());
 
 	/* Each iteration of this loop printk's one event. */
 	while (true) {
@@ -663,19 +663,20 @@ void tt_print_file(char *path)
 		pos[current_core] = (pos[current_core] + 1) &
 				(tt_buffer_size - 1);
 
-		bytes_used += snprintf(buffer + bytes_used,
-				sizeof(buffer) - bytes_used,
-				"%lu [C%02d] ",
-				(unsigned long)event->timestamp,
-				current_core);
-		bytes_used += snprintf(buffer + bytes_used,
-				sizeof(buffer) - bytes_used,
-				event->format, event->arg0,
-				event->arg1, event->arg2, event->arg3);
-		if (bytes_used < sizeof(buffer)) {
-			buffer[bytes_used] = '\n';
-			bytes_used++;
-		}
+		/* scnprintf leaves bytes_used < sizeof(buffer), which
+		 * leaves room for the newline.
+		 */
+		bytes_used += scnprintf(buffer + bytes_used,
+					sizeof(buffer) - bytes_used,
+					"%lu [C%02d] ",
+					(unsigned long)event->timestamp,
+					current_core);
+		bytes_used += scnprintf(buffer + bytes_used,
+					sizeof(buffer) - bytes_used,
+					event->format, event->arg0,
+					event->arg1, event->arg2, event->arg3);
+		buffer[bytes_used] = '\n';
+		bytes_used++;
 		if ((bytes_used + 1000) >= sizeof(buffer)) {
 			err = kernel_write(filp, buffer, bytes_used,
 					   &offset);
@@ -734,12 +735,12 @@ void tt_printk(void)
 	int events;
 	int i;
 
+	if (!init)
+		return;
 	if (atomic_xchg(&active, 1)) {
 		pr_err("concurrent call to %s aborting\n", __func__);
 		return;
 	}
-	if (!init)
-		return;
 	atomic_inc(&tt_freeze_count);
 	pr_err("Dumping timetrace on core %d\n", raw_smp_processor_id());
 	start_time = tt_find_oldest(oldest);

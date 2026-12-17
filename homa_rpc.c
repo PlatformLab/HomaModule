@@ -35,11 +35,12 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 
 	crpc = kzalloc(sizeof(*crpc), GFP_KERNEL_ACCOUNT);
 	if (unlikely(!crpc)) {
-		hsk->error_msg = "couldn't allocate memory for client RPC";
+		homa_sock_set_msg(hsk,
+				  "couldn't allocate memory for client RPC");
 		return ERR_PTR(-ENOMEM);
 	}
 
-	/* Initialize fields that don't require the socket lock. */
+	/* Initialize fields that don't require hsk->main_lock. */
 	crpc->hsk = hsk;
 	crpc->id = atomic64_fetch_add(2, &hsk->homa->next_outgoing_id);
 	bucket = homa_client_rpc_bucket(hsk, crpc->id);
@@ -58,6 +59,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 	IF_NO_STRIP(homa_qdisc_rpc_init(&crpc->qrpc));
 	INIT_LIST_HEAD(&crpc->ready_links);
 	INIT_LIST_HEAD(&crpc->buf_links);
+	INIT_LIST_HEAD(&crpc->tx_inactive_links);
 	INIT_LIST_HEAD(&crpc->dead_links);
 #ifndef __STRIP__ /* See strip.py */
 	INIT_LIST_HEAD(&crpc->grantable_links);
@@ -76,7 +78,7 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 	if (hsk->shutdown) {
 		homa_sock_unlock(hsk);
 		homa_rpc_unlock(crpc);
-		hsk->error_msg = "socket has been shut down";
+		homa_sock_set_msg(hsk, "socket has been shut down");
 		err = -ESHUTDOWN;
 		goto error;
 	}
@@ -97,13 +99,11 @@ error:
 
 /**
  * homa_rpc_alloc_server() - Allocate and initialize a server RPC (one that is
- * used to manage an incoming request). If appropriate, the RPC will also
- * be handed off (we do it here, while we have the socket locked, to avoid
- * acquiring the socket lock a second time later for the handoff).
+ * used to manage an incoming request).
  * @hsk:      Socket that owns this RPC.
  * @source:   IP address (network byte order) of the RPC's client.
  * @h:        Header for the first data packet received for this RPC; used
- *            to initialize the RPC. Must have type DATA or START_MSG.
+ *            to initialize the RPC.
  *
  * Return:  A pointer to a new RPC, which is locked, or a negative errno
  *          if an error occurred. If there is already an RPC corresponding
@@ -111,16 +111,15 @@ error:
  */
 struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 				       const struct in6_addr *source,
-				       struct homa_common_hdr *h)
+				       struct homa_data_hdr *h)
 	__COND_ACQUIRES(srpc->bucket->lock)
 {
-	u64 id = homa_local_id(h->sender_id);
+	u64 id = homa_local_id(h->common.sender_id);
 	struct homa_rpc_bucket *bucket;
 	struct homa_rpc *srpc = NULL;
-	int msg_length;
 	int err;
 
-	if (!hsk->buffer_pool)
+	if (!homa_pool_exists(hsk->buffer_pool))
 		return ERR_PTR(-ENOMEM);
 
 	/* Lock the bucket, and make sure no-one else has already created
@@ -130,7 +129,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 	homa_bucket_lock(bucket, id);
 	hlist_for_each_entry(srpc, &bucket->rpcs, hash_links) {
 		if (srpc->id == id &&
-		    srpc->dport == ntohs(h->sport) &&
+		    srpc->dport == ntohs(h->common.sport) &&
 		    ipv6_addr_equal(&srpc->route->peer->addr, source)) {
 			/* RPC already exists; just return it instead
 			 * of creating a new RPC.
@@ -139,15 +138,8 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 		}
 	}
 
-	/* Initialize fields that don't require the socket lock. */
-	if (hsk->sock.sk_memcg) {
-		struct mem_cgroup *old = set_active_memcg(hsk->sock.sk_memcg);
-
-		srpc = kzalloc(sizeof(*srpc), GFP_ATOMIC | __GFP_ACCOUNT);
-		set_active_memcg(old);
-	} else {
-		srpc = kzalloc(sizeof(*srpc), GFP_ATOMIC);
-	}
+	/* Initialize fields that don't require hsk->main_lock. */
+	srpc = homa_sock_kzalloc(hsk, sizeof(*srpc));
 	if (!srpc) {
 		err = -ENOMEM;
 		goto error;
@@ -155,6 +147,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 
 	/* Must be initialized before any errors can occur in this function. */
 	INIT_LIST_HEAD(&srpc->buf_links);
+	INIT_LIST_HEAD(&srpc->tx_inactive_links);
 
 	srpc->hsk = hsk;
 	srpc->bucket = bucket;
@@ -166,7 +159,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 		srpc->route = NULL;
 		goto error;
 	}
-	srpc->dport = ntohs(h->sport);
+	srpc->dport = ntohs(h->common.sport);
 	srpc->id = id;
 	srpc->msgin.length = -1;
 	srpc->msgout.length = -1;
@@ -180,16 +173,12 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 	srpc->magic = HOMA_RPC_MAGIC;
 	srpc->start_time = homa_clock();
 #ifndef __STRIP__ /* See strip.py */
-	if (h->type == DATA) {
-		msg_length = ntohl(((struct homa_data_hdr *)h)->msg_length);
-		err = homa_message_in_init(srpc, msg_length, msg_length);
-	} else {
-		msg_length = ntohl(((struct homa_start_msg_hdr *)h)->msg_length);
-		err = homa_message_in_init(srpc, msg_length, 0);
-	}
+	tt_record2("Incoming message for id %d has %d unscheduled bytes",
+		   srpc->id, ntohl(h->incoming));
+	err = homa_message_in_init(srpc, ntohl(h->msg_length),
+				   ntohl(h->incoming));
 #else /* See strip.py */
-	msg_length = ntohl(((struct homa_data_hdr *)h)->msg_length);
-	err = homa_message_in_init(srpc, msg_length);
+	err = homa_message_in_init(srpc, ntohl(h->msg_length));
 #endif /* See strip.py */
 	if (err != 0)
 		goto error;
@@ -204,15 +193,12 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 	hlist_add_head(&srpc->hash_links, &bucket->rpcs);
 	list_add_tail_rcu(&srpc->active_links, &hsk->active_rpcs);
 	homa_sock_unlock(hsk);
-	if (h->type == DATA && srpc->msgin.num_bpages > 0) {
-		set_bit(RPC_PKTS_READY, &srpc->flags);
-		homa_rpc_handoff(srpc);
-	}
 	INC_METRIC(requests_received, 1);
 	return srpc;
 
 error:
 	if (srpc) {
+		homa_pool_unlink(srpc);
 		homa_pool_release(srpc);
 		if (srpc->route)
 			homa_route_release(srpc->route);
@@ -265,7 +251,9 @@ void homa_rpc_ack(struct homa_sock *hsk, struct homa_rpc *rpc,
 		if (rpc2) {
 			tt_record1("homa_rpc_acked freeing id %d", rpc2->id);
 			homa_rpc_end(rpc2);
-			homa_rpc_unlock(rpc2); /* Locked by homa_rpc_find_server. */
+
+			/* Locked by homa_rpc_find_server. */
+			homa_rpc_unlock(rpc2);
 		}
 		if (hsk2 != hsk)
 			sock_put(&hsk2->sock);
@@ -318,14 +306,24 @@ void homa_rpc_end(struct homa_rpc *rpc)
 	 */
 	if (rpc->msgin.length >= 0)
 		homa_grant_unmanage_rpc(rpc);
+	homa_tx_active_cleanup(rpc);
 #endif /* See strip.py */
 
-	/* Unlink from all lists, so no-one will ever find this RPC again. */
+	/* Unlink from all lists, so no-one will ever find this RPC again.
+	 * Must unlink from ready_rpcs before linking into dead_rpcs, so
+	 * the reaper can't free an RPC that homa_wait_shared might still
+	 * find. RPCs are added to ready_rpcs only with the RPC locked, so
+	 * if ready_links is empty now it will stay empty.
+	 */
+	if (!list_empty(&rpc->ready_links)) {
+		homa_sock_recv_lock(rpc->hsk);
+		list_del_init(&rpc->ready_links);
+		homa_sock_recv_unlock(rpc->hsk);
+	}
 	homa_sock_lock(rpc->hsk);
 	__hlist_del(&rpc->hash_links);
 	list_del_rcu(&rpc->active_links);
 	list_add_tail(&rpc->dead_links, &rpc->hsk->dead_rpcs);
-	__list_del_entry(&rpc->ready_links);
 	homa_pool_unlink(rpc);
 	homa_interest_notify_private(rpc);
 	IF_NO_STRIP(homa_qdisc_flush_rpc(rpc));
@@ -367,22 +365,25 @@ void homa_rpc_abort(struct homa_rpc *rpc, int error)
 
 /**
  * homa_abort_rpcs() - Abort all RPCs to/from a particular peer.
- * @homa:    Overall data about the Homa protocol implementation.
+ * @hnet:    Network namespace; only RPCs in this namespace are aborted.
  * @addr:    Address (network order) of the destination whose RPCs are
  *           to be aborted.
  * @port:    If nonzero, then RPCs will only be aborted if they were
  *	     targeted at this server port.
  * @error:   Negative errno value indicating the reason for the abort.
  */
-void homa_abort_rpcs(struct homa *homa, const struct in6_addr *addr,
+void homa_abort_rpcs(struct homa_net *hnet, const struct in6_addr *addr,
 		     int port, int error)
 {
 	struct homa_socktab_scan scan;
 	struct homa_sock *hsk;
 	struct homa_rpc *rpc;
 
-	for (hsk = homa_socktab_start_scan(homa->socktab, &scan); hsk;
+	for (hsk = homa_socktab_start_scan(hnet->homa->socktab, &scan); hsk;
 	     hsk = homa_socktab_next(&scan)) {
+		if (hsk->hnet != hnet)
+			continue;
+
 		/* Skip the (expensive) lock acquisition if there's no
 		 * work to do.
 		 */
@@ -392,7 +393,8 @@ void homa_abort_rpcs(struct homa *homa, const struct in6_addr *addr,
 			continue;
 		rcu_read_lock();
 		list_for_each_entry_rcu(rpc, &hsk->active_rpcs, active_links) {
-			if (!ipv6_addr_equal(&rpc->route->peer->addr, addr))
+			if (!ipv6_addr_equal(&READ_ONCE(rpc->route)->peer->addr,
+					     addr))
 				continue;
 			if (port && rpc->dport != port)
 				continue;
@@ -520,7 +522,7 @@ int homa_rpc_reap(struct homa_sock *hsk)
 		 * completed. We can read the reference count safely
 		 * only when we're holding the lock. Note: it isn't
 		 * safe to block while locking the RPC here, since we
-		 * hold the socket lock.
+		 * hold hsk->main_lock.
 		 */
 		if (homa_rpc_try_lock(rpc)) {
 			refs = refcount_read(&rpc->refs);
@@ -541,7 +543,7 @@ int homa_rpc_reap(struct homa_sock *hsk)
 	}
 	checked_all_rpcs = true;
 
-	/* Free all of the collected resources; release the socket lock
+	/* Free all of the collected resources; release hsk->main_lock
 	 * while doing this.
 	 */
 release:
@@ -593,14 +595,14 @@ release:
 			rpc->route = NULL;
 		}
 		homa_pool_release(rpc);
-		homa_tx_pool_free(hsk->homa, rpc->msgout.num_frags,
-				  rpc->msgout.frags);
+		homa_tx_pool_free(hsk->homa, rpc->msgout.frag_nid,
+				  rpc->msgout.num_frags, rpc->msgout.frags);
 		WARN_ON(refcount_sub_and_test(rpc->msgout.frag_bytes,
 					      &hsk->sock.sk_wmem_alloc));
 		if (rpc->msgout.frags != &rpc->msgout.frag)
-			kfree(rpc->msgout.frags);
+			kvfree(rpc->msgout.frags);
 		tt_record2("homa_rpc_reap finished reaping id %d, port %d",
-				rpc->id, rpc->hsk->port);
+			   rpc->id, rpc->hsk->port);
 #ifndef __STRIP__ /* See strip.py */
 		tx_left = rpc->msgout.length - rpc->msgout.next_xmit_offset;
 		if (homa_is_client(rpc->id)) {
@@ -616,7 +618,7 @@ release:
 			INC_METRIC(server_request_bytes_done,
 				   rpc->msgin.bytes_remaining);
 			INC_METRIC(server_requests_done,
-					rpc->msgin.bytes_remaining != 0);
+				   rpc->msgin.bytes_remaining != 0);
 			if (tx_left > 0) {
 				INC_METRIC(server_response_bytes_done, tx_left);
 				INC_METRIC(server_responses_done, 1);
@@ -627,11 +629,10 @@ release:
 		rpc->magic = 0;
 		kfree(rpc);
 	}
-	homa_sock_wakeup_wmem(hsk);
+	if (num_rpcs > 0)
+		hsk->sock.sk_write_space(&hsk->sock);
 	tt_record3("reaped %d rpcs; %d dead frags remain for port %d",
 		   num_rpcs, hsk->dead_frags, hsk->port);
-	if (hsk->buffer_pool)
-		homa_pool_check_waiting(hsk->buffer_pool);
 	return !checked_all_rpcs;
 }
 
@@ -804,8 +805,11 @@ void homa_rpc_get_info(struct homa_rpc *rpc, struct homa_rpc_info *info)
 		info->peer.in6.sin6_addr = rpc->route->peer->addr;
 		info->peer.in6.sin6_port = htons(rpc->dport);
 	} else {
+		struct in6_addr *a;
+
 		info->peer.in6.sin6_family = AF_INET;
-		info->peer.in4.sin_addr.s_addr = ipv6_to_ipv4(rpc->route->peer->addr);
+		a = &rpc->route->peer->addr;
+		info->peer.in4.sin_addr.s_addr = ipv6_to_ipv4(*a);
 		info->peer.in4.sin_port = htons(rpc->dport);
 	}
 	info->completion_cookie = rpc->completion_cookie;
@@ -844,6 +848,6 @@ void homa_rpc_get_info(struct homa_rpc *rpc, struct homa_rpc_info *info)
 	    rpc->msgin.bytes_remaining == 0 &&
 	    skb_queue_len(&rpc->msgin.packets) == 0)
 		info->flags |= HOMA_RPC_RX_READY;
-	if (rpc->flags & RPC_PRIVATE)
+	if (test_bit(RPC_PRIVATE, &rpc->flags))
 		info->flags |= HOMA_RPC_PRIVATE;
 }

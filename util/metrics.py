@@ -353,8 +353,8 @@ if elapsed_secs != 0:
     print("\nLock Misses:")
     print("------------")
     print("            Misses/sec.  ns/Miss   %CPU")
-    for lock in ["client", "server", "socket", "grant", "peer_ack", "qdisc",
-            "bpool"]:
+    for lock in ["client", "server", "socket", "recv", "grant", "route_ack",
+            "qdisc", "bpool"]:
         misses = float(deltas[lock + "_lock_misses"])
         cycles = float(deltas[lock + "_lock_miss_cycles"])
         if misses == 0:
@@ -502,7 +502,7 @@ if elapsed_secs != 0:
             "peer_kmalloc_errors", "peer_route_errors", "control_xmit_errors",
             "data_xmit_errors",
             "server_cant_create_rpcs", "server_cant_create_rpcs",
-            "short_packets", "rpc_timeouts", "server_rpc_discards",
+            "malformed_packets", "rpc_timeouts", "server_rpc_discards",
             "server_rpcs_unknown", "buffer_alloc_failures",
             "dropped_data_no_bufs", "linux_pkt_alloc_bytes"]:
         if deltas[symbol] == 0:

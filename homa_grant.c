@@ -144,12 +144,7 @@ struct homa_grant *homa_grant_alloc(struct homa *homa)
 	grant->window_param = 0;
 	grant->max_overcommit = 8;
 	grant->fifo_grant_increment = 50000;
-
-	/* Disable FIFO grants by default: there are pathologies at high
-	 * load where too many FIFO grants are being issued, resulting in
-	 * a significant drop in througput.
-	 */
-	grant->fifo_fraction = 0;
+	grant->fifo_fraction = 50;
 
 #ifndef __STRIP__ /* See strip.py */
 	grant->sysctl_header = register_net_sysctl(&init_net, "net/homa",
@@ -239,7 +234,7 @@ void homa_grant_add_active(struct homa_grant *grant, struct homa_rpc *rpc,
  */
 void homa_grant_remove_active(struct homa_grant *grant, int slot)
 	__must_hold(grant->lock)
-	__must_hold(rpc->bucket->lock)
+	__must_hold(grant->active_rpcs[slot]->bucket->lock)
 {
 	grant->active_rpcs[slot].rpc->msgin.active_ix = -1;
 	grant->active_rpcs[slot].rpc = NULL;
@@ -311,13 +306,15 @@ int homa_grant_priority(struct homa *homa, int rank)
  * homa_grant_find_victim() - Scan the RPCs in @active_rpcs to identify
  * a slot to use for a new RPC.
  * @grant:      Overall information about grants
- * @rpc:        RPC that is being proposed for insertion into @active_rpcs
+ * @rpc:        RPC that is being proposed for insertion into @active_rpcs.
+ *              Need not be locked by the caller, but must be referenced.
  * Return:      Index of a slot to replace (which may be empty), or -1 if
  *              all slots are in use and all have priority greater than @rpc.
  */
 int homa_grant_find_victim(struct homa_grant *grant, struct homa_rpc *rpc)
 	__must_hold(grant->lock)
 {
+	struct homa_route *route = READ_ONCE(rpc->route);
 	int lp, lp_remaining, i, cand_remaining;
 	int lp_peer_active, cand_peer_active;
 	struct homa_peer *cand_peer;
@@ -338,13 +335,13 @@ int homa_grant_find_victim(struct homa_grant *grant, struct homa_rpc *rpc)
 			return i;
 		cand_peer = grant->active_rpcs[i].peer;
 		cand_peer_active = cand_peer->active_rpcs;
-		if (!rpc->route) {
+		if (!route) {
 			tt_record1("Freezing because route for id %d is NULL",
 				   rpc->id);
 			tt_freeze();
 			tt_printk();
 		}
-		if (cand_peer == rpc->route->peer)
+		if (cand_peer == route->peer)
 			/* This increment reflects the state if both this
 			 * RPC and @rpc are active.
 			 */
@@ -373,7 +370,7 @@ int homa_grant_find_victim(struct homa_grant *grant, struct homa_rpc *rpc)
 	 * peer_active than rpc (if it did, we would have chosen a
 	 * different lp).
 	 */
-	if (lp_peer_active > (rpc->route->peer->active_rpcs + 1))
+	if (lp_peer_active > (route->peer->active_rpcs + 1))
 		return lp;
 	if (grant->active_remaining[lp] > rpc->msgin.bytes_remaining)
 		return lp;
@@ -805,8 +802,9 @@ void homa_grant_try_send(struct homa_grant *grant, struct homa_rpc *rpc,
 	__must_hold(rpc->bucket->lock)
 {
 	int i, received, delta, avl_incoming, rank;
-	int birth, cand_remaining, other_remaining;
+	int cand_remaining, other_remaining;
 	bool fully_granted = false;
+	u64 birth;
 
 	if (!test_bit(RPC_GRANTABLE, &rpc->flags))
 		return;
@@ -863,7 +861,10 @@ void homa_grant_try_send(struct homa_grant *grant, struct homa_rpc *rpc,
 	homa_grant_check_fifo(grant, rpc);
 
 needy:
-	if (!fully_granted)
+	/* homa_grant_send and/or homa_grant_check_fifo may have released the
+	 * RPC lock, so the RPC may no longer be in active_rpcs.
+	 */
+	if (!fully_granted && rpc->msgin.active_ix >= 0)
 		set_bit(rpc->msgin.active_ix, &grant->needy_active);
 }
 
@@ -1164,11 +1165,23 @@ void homa_grant_update_sysctl_deps(struct homa_grant *grant)
 	u64 fifo_mbps, clocks_per_fifo_mbit, interval;
 	int i;
 
-	if (grant->max_overcommit > HOMA_MAX_GRANTS)
-		grant->max_overcommit = HOMA_MAX_GRANTS;
-
+	/* Clamp values to safe ranges. */
+	if (grant->fifo_grant_increment < 0)
+		grant->fifo_grant_increment = 0;
 	if (grant->fifo_fraction > 500)
 		grant->fifo_fraction = 500;
+	if (grant->fifo_fraction < 0)
+		grant->fifo_fraction = 0;
+	/* max_grantable_rpcs:  no constraints */
+	if (grant->max_incoming < 0)
+		grant->max_incoming = 0;
+	if (grant->max_overcommit > HOMA_MAX_GRANTS)
+		grant->max_overcommit = HOMA_MAX_GRANTS;
+	if (grant->max_overcommit < 1)
+		grant->max_overcommit = 1;
+	if (grant->window_param < 0)
+		grant->window_param = 0;
+
 	fifo_mbps = (u64)grant->homa->link_mbps * grant->fifo_fraction;
 	do_div(fifo_mbps, 1000);
 	if (fifo_mbps > 0 && grant->fifo_grant_increment > 0) {
@@ -1207,9 +1220,11 @@ void homa_grant_update_sysctl_deps(struct homa_grant *grant)
  * is invoked to read and write grant-related sysctl values.
  * @table:    sysctl table describing value to be read or written.
  * @write:    Nonzero means value is being written, 0 means read.
- * @buffer:   Address in user space of the input/output data.
- * @lenp:     Not exactly sure.
- * @ppos:     Not exactly sure.
+ * @buffer:   Address in kernel space of the input/output data.
+ * @lenp:     Points to available space in buffer; must be modified to hold
+ *            number of bytes actually read or written.
+ * @ppos:     File pointer; must be incremented by number of bytes read
+ *            or written.
  *
  * Return: 0 for success, nonzero for error.
  */

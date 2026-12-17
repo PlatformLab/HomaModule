@@ -209,6 +209,13 @@ struct homa_sock {
 	struct homa_pool *buffer_pool;
 
 	/**
+	 * @saved_destruct: The value of sock.sk_destruct (e.g.
+	 * inet_sock_destruct) before Homa replaced it with
+	 * homa_sock_destruct; homa_sock_destruct must invoke it.
+	 */
+	void (*saved_destruct)(struct sock *sk);
+
+	/**
 	 * @port: Port number: identifies this socket uniquely among all
 	 * those on this node.
 	 */
@@ -236,7 +243,11 @@ struct homa_sock {
 	 * @error_msg: Static string giving human-readable information about
 	 * the reason for the last error returned by a Homa kernel call.
 	 * Applications can fetch this with the HOMAIOCINFO ioctl to figure
-	 * out why a call failed.
+	 * out why a call failed. This field is intentionally unsynchronized:
+	 * if errors occur concurrently in different threads, the last
+	 * writer wins. However, all accesses must use READ_ONCE/WRITE_ONCE
+	 * (set it with homa_sock_set_msg) so that the compiler cannot tear
+	 * the pointer into multiple smaller loads or stores.
 	 */
 	char *error_msg;
 
@@ -245,13 +256,15 @@ struct homa_sock {
 	 */
 
 	/**
-	 * @lock: Must be held when modifying fields such as interests
-	 * and lists of RPCs. This lock is used in place of sk->sk_lock
+	 * @main_lock: Synchronizes access to most of the fields of the socket,
+	 * such as @active_rpcs, @dead_rpcs, @dead_frags, or @shutdown. A
+	 * few fields have been split off under @recv_lock in order to reduce
+	 * contention for this lock. This lock is used in place of sk->sk_lock
 	 * because it's used differently (it's always used as a simple
 	 * spin lock).  See "Homa Locking Strategy" in homa_impl.h
 	 * for more on Homa's synchronization strategy.
 	 */
-	spinlock_t lock ____cacheline_aligned_in_smp;
+	spinlock_t main_lock ____cacheline_aligned_in_smp;
 
 	/**
 	 * @protect_count: counts the number of calls to homa_protect_rpcs
@@ -263,21 +276,21 @@ struct homa_sock {
 	 * @flags: Additional state information: an OR'ed combination of
 	 * various single-bit flags. See below for definitions. Must be
 	 * manipulated with test_bit etc. because some of the manipulations
-	 * occur without holding @lock.
+	 * occur without holding @main_lock.
 	 */
 	unsigned long flags;
 
 	/* Valid bit numbers for @flags:
-	 * HOMA_SOCK_NOSPACE -     Nonzero means that the socket has hit its
-	 *                         limit on tx buffer space and threads are
-	 *                         blocked waiting for skbs to be released. Used
-	 *                         instead of the SOCK_NOSPACE flag in
-	 *                         @sock.sk_socket->flags. This is because
-	 *                         @sock.sk_socket can become NULL unexpectedly
-	 *                         (especially since Homa never acquires the
-	 *                         Linux socket lock). Thus code using sk_socket
-	 *                         requires tricky synchronization and is
-	 *                         error-prone.
+	 * HOMA_SOCK_NOSPACE -     Nonzero means that a thread has found tx
+	 *                         memory unavailable and memory has not become
+	 *                         available since then. It is not safe to
+	 *                         use this flag to decide whether to wake up
+	 *                         waiting threads (there is a race between a
+	 *                         thread wanting memory and one freeing it).
+	 *                         Used instead of SOCK_NOSPACE in
+	 *                         @sock.sk_socket->flags because sk_socket can
+	 *                         become NULL while Homa is still using the
+	 *                         socket.
 	 */
 #define HOMA_SOCK_NOSPACE        0
 
@@ -307,6 +320,13 @@ struct homa_sock {
 	 * deetails.
 	 */
 	u64 dead_frags;
+
+	/**
+	 * @recv_lock: Must be held when accessing @ready_rpcs or @interests.
+	 * Separate from @main_lock to reduce contention. If both locks are
+	 * needed, @main_lock must be acquired first.
+	 */
+	spinlock_t recv_lock ____cacheline_aligned_in_smp;
 
 	/**
 	 * @ready_rpcs: List of all RPCs that are ready for attention from
@@ -348,13 +368,11 @@ struct homa_v6_sock {
 };
 
 #ifndef __STRIP__ /* See strip.py */
-void               homa_bucket_lock_slow(struct homa_rpc_bucket *bucket,
-					 u64 id);
-void               homa_sock_lock_slow(struct homa_sock *hsk);
 #endif /* See strip.py */
 int                homa_sock_bind(struct homa_net *hnet, struct homa_sock *hsk,
 				  u16 port);
 void               homa_sock_destroy(struct sock *sk);
+void               homa_sock_destruct(struct sock *sk);
 void               homa_socktab_fill_scan(struct homa_socktab_scan *scan);
 struct homa_sock  *homa_sock_find(struct homa_net *hnet, u16 port);
 int                homa_sock_init(struct homa_sock *hsk);
@@ -362,6 +380,7 @@ int                homa_sock_link(struct homa_sock *hsk, int port);
 void               homa_sock_shutdown(struct homa_sock *hsk);
 void               homa_sock_unlink(struct homa_sock *hsk);
 int                homa_sock_wait_wmem(struct homa_sock *hsk, int nonblocking);
+void               homa_sock_write_space(struct sock *sk);
 void               homa_socktab_destroy(struct homa_socktab *socktab,
 					struct homa_net *hnet);
 void               homa_socktab_end_scan(struct homa_socktab_scan *scan);
@@ -371,37 +390,74 @@ struct homa_sock  *homa_socktab_start_scan(struct homa_socktab *socktab,
 					   struct homa_socktab_scan *scan);
 
 #ifndef __STRIP__ /* See strip.py */
+void               homa_bucket_lock_slow(struct homa_rpc_bucket *bucket,
+					 u64 id);
+void               homa_sock_lock_slow(struct homa_sock *hsk);
+void               homa_sock_recv_lock_slow(struct homa_sock *hsk);
+
 /**
- * homa_sock_lock() - Acquire the lock for a socket. If the socket
+ * homa_sock_lock() - Acquire the main_lock for a socket. If the lock
  * isn't immediately available, record stats on the waiting time.
  * @hsk:     Socket to lock.
  */
 static inline void homa_sock_lock(struct homa_sock *hsk)
-	__acquires(hsk->lock)
+	__acquires(hsk->main_lock)
 {
-	if (!spin_trylock_bh(&hsk->lock))
+	if (!spin_trylock_bh(&hsk->main_lock))
 		homa_sock_lock_slow(hsk);
+}
+
+/**
+ * homa_sock_recv_lock() - Acquire the recv_lock for a socket. If the lock
+ * isn't immediately available, record stats on the waiting time.
+ * @hsk:     Socket whose recv_lock should be acquired.
+ */
+static inline void homa_sock_recv_lock(struct homa_sock *hsk)
+	__acquires(hsk->recv_lock)
+{
+	if (!spin_trylock_bh(&hsk->recv_lock))
+		homa_sock_recv_lock_slow(hsk);
 }
 #else /* See strip.py */
 /**
- * homa_sock_lock() - Acquire the lock for a socket.
+ * homa_sock_lock() - Acquire the main_lock for a socket.
  * @hsk:     Socket to lock.
  */
 static inline void homa_sock_lock(struct homa_sock *hsk)
-	__acquires(hsk->lock)
+	__acquires(hsk->main_lock)
 {
-	spin_lock_bh(&hsk->lock);
+	spin_lock_bh(&hsk->main_lock);
+}
+
+/**
+ * homa_sock_recv_lock() - Acquire the recv_lock for a socket.
+ * @hsk:     Socket whose recv_lock should be acquired.
+ */
+static inline void homa_sock_recv_lock(struct homa_sock *hsk)
+	__acquires(hsk->recv_lock)
+{
+	spin_lock_bh(&hsk->recv_lock);
 }
 #endif /* See strip.py */
 
 /**
- * homa_sock_unlock() - Release the lock for a socket.
+ * homa_sock_unlock() - Release the main_lock for a socket.
  * @hsk:   Socket to lock.
  */
 static inline void homa_sock_unlock(struct homa_sock *hsk)
-	__releases(hsk->lock)
+	__releases(hsk->main_lock)
 {
-	spin_unlock_bh(&hsk->lock);
+	spin_unlock_bh(&hsk->main_lock);
+}
+
+/**
+ * homa_sock_recv_unlock() - Release the recv_lock for a socket.
+ * @hsk:   Socket whose recv_lock should be released.
+ */
+static inline void homa_sock_recv_unlock(struct homa_sock *hsk)
+	__releases(hsk->recv_lock)
+{
+	spin_unlock_bh(&hsk->recv_lock);
 }
 
 /**
@@ -515,26 +571,44 @@ static inline bool homa_sock_wmem_avl(struct homa_sock *hsk)
 }
 
 /**
- * homa_sock_wakeup_wmem() - Invoked when tx packet memory has been freed;
- * if memory usage is below the limit and there are tasks waiting for memory,
- * wake them up.
- * @hsk:   Socket of interest.
+ * homa_sock_kzalloc() - Allocate zeroed memory with GFP_ATOMIC, charging it
+ * to the memory cgroup of a socket (if the socket has one).
+ * @hsk:   Socket whose memory cgroup should be charged.
+ * @size:  Number of bytes to allocate.
+ * Return: The new memory, or NULL if it couldn't be allocated.
  */
-static inline void homa_sock_wakeup_wmem(struct homa_sock *hsk)
+static inline void *homa_sock_kzalloc(struct homa_sock *hsk, size_t size)
 {
-	/* Note: can't use sk_stream_write_space for this functionality
-	 * because it uses a different test to determine whether enough
-	 * memory is available.
+	struct mem_cgroup *memcg, *old;
+	void *result;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
+	memcg = hsk->sock.sk_memcg;
+#else
+	memcg = mem_cgroup_from_sk(&hsk->sock);
+#endif
+	if (!memcg)
+		return kzalloc(size, GFP_ATOMIC);
+
+	/* Callers may run in softirq context, where current is unrelated
+	 * to @hsk, so the memcg must be specified explicitly.
 	 */
-	if (test_bit(HOMA_SOCK_NOSPACE, &hsk->flags) &&
-	    homa_sock_wmem_avl(hsk)) {
-		tt_record2("homa_sock_wakeup_wmem waking up port %d, wmem %d",
-			   hsk->port, refcount_read(&hsk->sock.sk_wmem_alloc));
-		clear_bit(HOMA_SOCK_NOSPACE, &hsk->flags);
-		rcu_read_lock();
-		wake_up_interruptible_poll(sk_sleep(&hsk->sock), EPOLLOUT);
-		rcu_read_unlock();
-	}
+	old = set_active_memcg(memcg);
+	result = kzalloc(size, GFP_ATOMIC | __GFP_ACCOUNT);
+	set_active_memcg(old);
+	return result;
+}
+
+/**
+ * homa_sock_set_msg() - Record information about the most recent error
+ * on a socket, for retrieval by applications via HOMAIOCINFO.
+ * @hsk:     Socket on which the error occurred.
+ * @msg:     Human-readable description of the error. Must be a static
+ *           string.
+ */
+static inline void homa_sock_set_msg(struct homa_sock *hsk, char *msg)
+{
+	WRITE_ONCE(hsk->error_msg, msg);
 }
 
 #endif /* _HOMA_SOCK_H */

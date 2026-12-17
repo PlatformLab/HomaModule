@@ -545,8 +545,9 @@ struct homa_metrics {
 	u64 control_xmit_errors;
 
 	/**
-	 * @data_xmit_errors: total number of times ip_queue_xmit
-	 * failed when transmitting a data packet.
+	 * @data_xmit_errors: total number of data packets that could not
+	 * be transmitted because of an error (e.g. skb allocation, routing,
+	 * or ip*_xmit failure).
 	 */
 	u64 data_xmit_errors;
 
@@ -571,10 +572,11 @@ struct homa_metrics {
 	u64 unknown_packet_types;
 
 	/**
-	 * @short_packets: total number of times a packet was discarded
-	 * because it was too short to hold all the required information.
+	 * @malformed_packets: total number of times a packet was discarded
+	 * because it was incorrectly formatted: too short, illegal field
+	 * value, etc.
 	 */
-	u64 short_packets;
+	u64 malformed_packets;
 
 	/**
 	 * @packet_discards: total number of times a normal (non-retransmitted)
@@ -650,15 +652,28 @@ struct homa_metrics {
 	u64 socket_lock_misses;
 
 	/**
-	 * @peer_ack_lock_miss_cycles: total time spent waiting for peer lock misses.
+	 * @recv_lock_miss_cycles: total time spent waiting for socket
+	 * recv_lock misses.
 	 */
-	u64 peer_ack_lock_miss_cycles;
+	u64 recv_lock_miss_cycles;
 
 	/**
-	 * @peer_ack_lock_misses: total number of times that Homa had to wait
-	 * to acquire the lock used for managing acks for a peer.
+	 * @recv_lock_misses: total number of times that Homa had to wait
+	 * to acquire a socket's recv_lock.
 	 */
-	u64 peer_ack_lock_misses;
+	u64 recv_lock_misses;
+
+	/**
+	 * @route_ack_lock_miss_cycles: total time spent waiting for route ack
+	 * lock misses.
+	 */
+	u64 route_ack_lock_miss_cycles;
+
+	/**
+	 * @route_ack_lock_misses: total number of times that Homa had to wait
+	 * to acquire the lock used for managing acks for a route.
+	 */
+	u64 route_ack_lock_misses;
 
 	/**
 	 * @grant_lock_miss_cycles: total time spent waiting for grant lock
@@ -722,7 +737,7 @@ struct homa_metrics {
 	u64 reaper_calls;
 
 	/**
-	 * @ack_overflows: total number of times that homa_peer_add_ack
+	 * @ack_overflows: total number of times that homa_route_add_ack
 	 * found insufficient space for the new id and hence had to send an
 	 * ACK message.
 	 */
@@ -867,7 +882,8 @@ static inline struct homa_metrics *homa_metrics_per_cpu(void)
 
 extern struct homa_metrics_output homa_mout;
 
-void     homa_metric_append(const char *name, u64 value, const char *format, ...);
+void     homa_metric_append(const char *name, u64 value,
+			    const char *format, ...) __printf(3, 4);
 void     homa_metrics_end(void);
 int      homa_metrics_init(void);
 loff_t   homa_metrics_lseek(struct file *file, loff_t offset,
