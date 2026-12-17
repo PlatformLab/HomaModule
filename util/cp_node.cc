@@ -1713,9 +1713,10 @@ public:
 	std::uniform_int_distribution<int> server_dist;
 
         /**
-	 * @interval_dist: generator for the time intervals between RPCs.
+	 * @interval_dist: generator for the time intervals between RPCs
+	 * (in seconds); empty means send continuously (--gbps 0).
 	 */
-	std::exponential_distribution<double> interval_dist;
+	std::optional<std::exponential_distribution<double>> interval_dist;
 
 	/** @length_dist: Generator of message lengths. */
 	dist_point_gen length_dist;
@@ -1866,7 +1867,8 @@ client::client(int id, std::string& experiment)
 	rinfos.resize(2*client_port_max + 5);
 	double avg_length = length_dist.get_mean();
 	double rate = 1e09*(net_gbps/8.0)/(avg_length*client_ports);
-	interval_dist = std::exponential_distribution<double>(rate);
+	if (rate > 0)
+		interval_dist = std::exponential_distribution<double>(rate);
 	requests.resize(server_addrs.size());
 	responses = new std::atomic<uint64_t>[server_addrs.size()];
 	for (size_t i = 0; i < server_addrs.size(); i++)
@@ -2320,7 +2322,11 @@ void homa_client::sender()
 		requests[server]++;
 		total_requests++;
 		lag = now - next_start;
-		next_start += interval_dist(rand_gen)*cycles_per_second;
+		if (interval_dist)
+			next_start += (*interval_dist)(rand_gen)
+					*cycles_per_second;
+		else
+			next_start = now;
 		if (receivers_running == 0) {
 			/* There isn't a separate receiver thread; wait for
 			 * the response here. */
@@ -2732,7 +2738,11 @@ void tcp_client::sender()
 			backups++;
 		bytes_sent[server] += header.length;
 		lag = now - next_start;
-		next_start += interval_dist(rand_gen)*cycles_per_second;
+		if (interval_dist)
+			next_start += (*interval_dist)(rand_gen)
+					*cycles_per_second;
+		else
+			next_start = now;
 	}
 }
 
