@@ -3,6 +3,7 @@
 #include "homa_impl.h"
 #include "homa_qdisc.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -27,6 +28,7 @@ static struct sk_buff *new_test_skb(struct homa_rpc *rpc,
 				    int length)
 {
 	struct homa_data_hdr data;
+	struct udphdr udp;
 	struct sk_buff *skb;
 
 	data.common = (struct homa_common_hdr){
@@ -35,10 +37,14 @@ static struct sk_buff *new_test_skb(struct homa_rpc *rpc,
 		.type = DATA,
 		.sender_id = cpu_to_be64(rpc->id)
 	};
+	data.offset = htonl(offset);
 	data.msg_length = htonl(rpc->msgout.length);
-	data.seg.offset = htonl(offset);
-	skb = mock_raw_skb(saddr, daddr, IPPROTO_HOMA,
-			   sizeof(data) + length);
+	udp = (struct udphdr){.source = htons(HOMA_UDP_PORT),
+			      .dest = htons(HOMA_UDP_PORT),
+			      .len = htons(sizeof(udp) + sizeof(data) + length)};
+	skb = mock_raw_skb(saddr, daddr, IPPROTO_UDP,
+			   sizeof(udp) + sizeof(data) + length);
+	memcpy(skb_put(skb, sizeof(udp)), &udp, sizeof(udp));
 	memcpy(skb_put(skb, sizeof(data)), &data, sizeof(data));
 	if (length != 0)
 		unit_fill_data(skb_put(skb, length), length, 0);
@@ -723,8 +729,8 @@ TEST_F(homa_qdisc, homa_qdisc_enqueue__short_final_packet_in_long_message)
 	ASSERT_NE(NULL, crpc);
 
 	atomic64_set(&q->qdev->link_idle_time, 1000000);
+	self->data.offset = htonl(2800);
 	self->data.msg_length = htonl(3000);
-	self->data.seg.offset = htonl(2800);
 	skb = new_test_skb(crpc, &self->addr, &self->addr2, 7000, 100);
 	to_free = NULL;
 	unit_log_clear();

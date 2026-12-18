@@ -350,13 +350,6 @@ struct homa {
 	 * sysctl.
 	 */
 	int verbose;
-
-	/**
-	 * @gso_force_software: A non-zero value will cause Homa to perform
-	 * segmentation in software using GSO; zero means ask the NIC to
-	 * perform TSO. Set externally via sysctl.
-	 */
-	int gso_force_software;
 #endif /* See strip.py */
 
 	/**
@@ -373,13 +366,6 @@ struct homa {
 	int wmem_max;
 
 #ifndef __STRIP__ /* See strip.py */
-	/**
-	 * @hijack_tcp: Non-zero means encapsulate outgoing Homa packets
-	 * as TCP packets (i.e. use TCP as the IP protocol). This makes TSO
-	 * and RSS work better. Set externally via sysctl.
-	 */
-	int hijack_tcp;
-
 	/**
 	 * @max_gro_skbs: Maximum number of socket buffers that can be
 	 * aggregated by the GRO mechanism.  Set externally via sysctl.
@@ -532,6 +518,16 @@ struct homa_net {
 	struct homa *homa;
 
 	/**
+	 * @udp4: Kernel UDP socket bound to HOMA_UDP_PORT, used to send and
+	 * receive all of the IPv4 Homa packets in this namespace (see
+	 * homa_udp_tunnel.c). Shared by all Homa sockets in the namespace.
+	 */
+	struct socket *udp4;
+
+	/** @udp6: Same as @udp4, except for IPv6. */
+	struct socket *udp6;
+
+	/**
 	 * @prev_default_port: The most recent port number assigned from
 	 * the range of default ports.
 	 */
@@ -544,21 +540,6 @@ struct homa_net {
 	 */
 	int num_routes;
 };
-
-/**
- * homa_set_doff() - Fills in the doff TCP header field for a packet.
- * @skb:   Packet whose doff field is to be set.
- * @size:  Size of the "header" in bytes (must be a multiple of 4). This is
- *         needed for two reasons. First, for TSO to work it must indicate
- *         the number of bytes that should be replicated in each segment.
- *         The bytes after this will be distributed among segments. Second,
- *         for TCP hijacking to work it must have a valid value (20 is a
- *         good choice if the packet isn't a TSO frame).
- */
-static inline void homa_set_doff(struct sk_buff *skb, int size)
-{
-	tcp_hdr(skb)->doff = size >> 2;
-}
 
 /** skb_is_ipv6() - Return true if the packet is encapsulated with IPv6,
  *  false otherwise (presumably it's IPv4).
@@ -644,10 +625,6 @@ int      homa_copy_to_user(struct homa_rpc *rpc);
 void     homa_data_pkt(struct sk_buff *skb, struct homa_rpc *rpc);
 void     homa_destroy(struct homa *homa);
 void     homa_dispatch_pkts(struct sk_buff *skb);
-int      homa_err_handler_v4(struct sk_buff *skb, u32 info);
-int      homa_err_handler_v6(struct sk_buff *skb,
-			     struct inet6_skb_parm *opt, u8 type,  u8 code,
-			     int offset, __be32 info);
 struct homa_gap *homa_gap_alloc(struct list_head *next, int start, int end);
 int      homa_getsockopt(struct sock *sk, int level, int optname,
 			 char __user *optval, int __user *optlen);
@@ -664,7 +641,8 @@ void     homa_need_ack_pkt(struct sk_buff *skb, struct homa_sock *hsk,
 			   struct homa_rpc *rpc);
 void     homa_net_destroy(struct homa_net *hnet);
 void     homa_net_exit(struct net *net);
-int      homa_net_init(struct homa_net *hnet, struct homa *homa);
+int      homa_net_init(struct homa_net *hnet, struct homa *homa,
+		       struct net *net);
 int      homa_net_start(struct net *net);
 __poll_t homa_poll(struct file *file, struct socket *sock,
 		   struct poll_table_struct *wait);
@@ -682,7 +660,7 @@ int      homa_setsockopt(struct sock *sk, int level, int optname,
 int      homa_shutdown(struct socket *sock, int how);
 struct sk_buff *__homa_skb_alloc(int length);
 int      homa_socket(struct sock *sk);
-int      homa_softirq(struct sk_buff *skb);
+int      homa_softirq(struct sock *sk, struct sk_buff *skb);
 void     homa_spin(int ns);
 void     homa_timer(struct homa *homa);
 void     homa_timer_check_ack(struct homa_rpc *rpc);
@@ -950,11 +928,11 @@ static inline int homa_high_priority(struct homa *homa)
  * Locks and Packet Transmission:
  *
  * Homa must not hold locks while transmitting packets (e.g. by calling
- * ip_queue_xmit or ip6_xmit). This is because homa_qdisc could be invoked
+ * homa_udp_xmit). This is because homa_qdisc could be invoked
  * during the transmission process, and it may need to acquire locks under
  * some conditions (such as an RPC lock). Homa_qdisc is invoked with the
- * qdisc lock held, so invoking ip*xmit with a lock held can result in
- * AB-BA deadlocks.
+ * qdisc lock held, so invoking homa_udp_xmit with a lock held can result
+ * in AB-BA deadlocks.
  */
 
 #endif /* _HOMA_IMPL_H */

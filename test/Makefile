@@ -38,7 +38,11 @@ endif
 
 WARNS :=     -Wall -Wundef -Wno-trigraphs -Wno-sign-compare -Wuninitialized \
 		-Wno-strict-aliasing -Wunused-but-set-variable -Werror
-CFLAGS :=    -std=gnu11 $(WARNS) -Wstrict-prototypes -MD -no-pie -g \
+
+# Some kernel headers (e.g. net/addrconf.h) mix char and unsigned char
+# pointers; the kernel itself is compiled with -Wno-pointer-sign.
+CFLAGS :=    -std=gnu11 $(WARNS) -Wno-pointer-sign -Wstrict-prototypes \
+		-MD -no-pie -g \
 		$(CINCLUDES) $(DEFS) -fsanitize=address \
 		-fno-omit-frame-pointer -fms-extensions
 CCFLAGS :=   -std=c++11 $(WARNS) -MD -g $(CCINCLUDES) $(DEFS) \
@@ -54,12 +58,12 @@ TEST_SRCS :=  unit_homa_incoming.c \
 	      unit_homa_sock.c \
 	      unit_homa_timer.c \
 	      unit_homa_tx_pool.c \
+	      unit_homa_udp_tunnel.c \
 	      unit_homa_utils.c \
 	      unit_homa_wire.c \
 	      unit_timetrace.c
 ifeq ($(__STRIP__),)
 TEST_SRCS +=  unit_homa_grant.c \
-	      unit_homa_hijack.c \
 	      unit_homa_metrics.c \
 	      unit_homa_offload.c \
 	      unit_homa_qdisc.c
@@ -77,11 +81,11 @@ HOMA_SRCS :=  homa_devel.c \
 	      homa_sock.c \
 	      homa_timer.c \
 	      homa_tx_pool.c \
+	      homa_udp_tunnel.c \
 	      homa_utils.c \
 	      timetrace.c
 ifeq ($(__STRIP__),)
 HOMA_SRCS +=  homa_grant.c \
-	      homa_hijack.c \
 	      homa_metrics.c \
 	      homa_offload.c \
 	      homa_qdisc.c
@@ -152,6 +156,7 @@ S_HOMA_HDRS := stripped/homa.h \
 		stripped/homa_rpc.h \
 		stripped/homa_sock.h \
 		stripped/homa_stub.h \
+		stripped/homa_udp_tunnel.h \
 		stripped/homa_wire.h
 stripped/%.c: ../%.c
 	../util/strip.py --alt $< > $@

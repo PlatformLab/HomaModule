@@ -77,9 +77,9 @@
  */
 
 #include "homa_impl.h"
-#include "homa_hijack.h"
 #include "homa_qdisc.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #include "timetrace.h"
 
 #include <linux/ethtool.h>
@@ -148,11 +148,12 @@ static struct Qdisc_ops homa_qdisc_ops __read_mostly = {
 };
 
 /**
- * is_homa_pkt() - Return true if @skb is a Homa packet, false otherwise.
+ * homa_is_ip_and_homa() - Return true if @skb is an IPv4 or IPv6 packet
+ * carrying Homa, false otherwise.
  * @skb:    Packet buffer to check.
  * Return:  see above.
  */
-static inline bool is_homa_pkt(struct sk_buff *skb)
+static inline bool homa_is_ip_and_homa(struct sk_buff *skb)
 {
 	int eth_prot, protocol;
 
@@ -163,8 +164,7 @@ static inline bool is_homa_pkt(struct sk_buff *skb)
 		protocol = ipv6_hdr(skb)->nexthdr;
 	else
 		return false;
-	return protocol == IPPROTO_HOMA ||
-		(protocol == IPPROTO_TCP && homa_skb_hijacked(skb));
+	return homa_is_homa(skb, protocol);
 }
 
 /**
@@ -535,7 +535,6 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	struct homa_qdisc_shared *qshared;
 	struct homa_data_hdr *h;
 	int max_backlog;
-	int offset = 0;
 	int pkt_len;
 
 	/* This function tries to transmit short packets immediately for both
@@ -548,7 +547,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	 */
 	qshared = qdev->hnet->homa->qshared;
 	pkt_len = qdisc_pkt_len(skb);
-	if (!is_homa_pkt(skb)) {
+	if (!homa_is_ip_and_homa(skb)) {
 		/* This is a TCP packet (or something else other than Homa).
 		 * Defer short TCP packets only if they are in the same flow
 		 * as a previously deferred packet for this qdisc.
@@ -593,8 +592,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	 * issue any grants, even though the "incoming" data isn't going to
 	 * be transmitted anytime soon.
 	 */
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
-	offset = ntohl(h->seg.offset);
+	h = homa_header(skb);
 	if (h->common.type != DATA ||
 	    ntohl(h->msg_length) < qshared->defer_min_bytes) {
 		homa_qdisc_update_link_idle(qdev, pkt_len, -1);
@@ -611,17 +609,17 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	 * been drained a bit.
 	 */
 	tt_record3("homa_qdisc_enqueue deferring homa data packet for id %d, offset %d on qid %d",
-		   be64_to_cpu(h->common.sender_id), offset, q->ix);
+		   be64_to_cpu(h->common.sender_id), ntohl(h->offset), q->ix);
 	homa_qdisc_defer_homa(qdev, skb);
 	return NET_XMIT_SUCCESS;
 
 enqueue:
-	if (is_homa_pkt(skb)) {
-		h = (struct homa_data_hdr *)skb_transport_header(skb);
+	if (homa_is_ip_and_homa(skb)) {
+		h = homa_header(skb);
 		if (h->common.type == DATA) {
 			tt_record3("homa_qdisc_enqueue queuing homa data packet for id %d, offset %d on qid %d",
-				   be64_to_cpu(h->common.sender_id), offset,
-				   q->ix);
+				   be64_to_cpu(h->common.sender_id),
+				   ntohl(h->offset), q->ix);
 		}
 	} else {
 		tt_record1("homa_qdisc_enqueue queuing non-homa packet, qid %d",
@@ -758,8 +756,8 @@ void homa_qdisc_defer_homa(struct homa_qdisc_dev *qdev, struct sk_buff *skb)
 		struct homa_data_hdr *h;
 		int bytes_left;
 
-		h = (struct homa_data_hdr *)skb_transport_header(skb);
-		bytes_left = rpc->msgout.length - ntohl(h->seg.offset);
+		h = homa_header(skb);
+		bytes_left = rpc->msgout.length - ntohl(h->offset);
 		if (bytes_left < rpc->qrpc.tx_left)
 			WRITE_ONCE(rpc->qrpc.tx_left, bytes_left);
 		rpc->qrpc.qdev = qdev;
@@ -952,8 +950,8 @@ struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 	 * sure it's in the right position (if this isn't the FIFO RPC then
 	 * it's position won't change because it is already highest priority).
 	 */
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
-	bytes_left = rpc->msgout.length - (ntohl(h->seg.offset) +
+	h = homa_header(skb);
+	bytes_left = rpc->msgout.length - (ntohl(h->offset) +
 					   homa_msg_bytes(skb));
 	if (bytes_left < qrpc->tx_left)
 		WRITE_ONCE(qrpc->tx_left, bytes_left);
@@ -998,9 +996,9 @@ int homa_qdisc_xmit_deferred_homa(struct homa_qdisc_dev *qdev)
 
 	pkt_len = qdisc_pkt_len(skb);
 	homa_qdisc_update_link_idle(qdev, pkt_len, -1);
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
+	h = homa_header(skb);
 	tt_record2("homa_qdisc_pacer queuing homa data packet for id %d, offset %d",
-		   be64_to_cpu(h->common.sender_id), ntohl(h->seg.offset));
+		   be64_to_cpu(h->common.sender_id), ntohl(h->offset));
 
 	/* Run the packet through dev_queue_xmit again to transmit it;
 	 * this means it will pass through homa_disc_enqueue again, but

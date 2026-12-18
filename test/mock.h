@@ -5,6 +5,7 @@
 #define _HOMA_MOCK_H
 
 #include <linux/ethtool.h>
+#include <net/udp_tunnel.h>
 
 /* Replace various Linux variables and functions with mocked ones. */
 #undef alloc_pages
@@ -67,6 +68,8 @@
 #define homa_rpc_hold mock_rpc_hold
 
 #define homa_rpc_put mock_rpc_put
+
+#define ip4_dst_hoplimit mock_ip4_dst_hoplimit
 
 #undef kmalloc
 #define kmalloc(size, flags) mock_malloc((size), (flags), "kfree")
@@ -167,12 +170,6 @@
 
 #define spin_unlock mock_spin_unlock
 
-#undef tcp_v4_check
-#define tcp_v4_check(...) (~(__force __sum16)444U)
-
-#undef tcp_v6_check
-#define tcp_v6_check(...) (~(__force __sum16)666U)
-
 #undef this_cpu_ptr
 #define this_cpu_ptr(name) (&name[cpu_number])
 
@@ -220,10 +217,6 @@ extern int         mock_ethtool_ksettings_errors;
 extern bool        mock_exit_thread;
 extern int         mock_import_iovec_errors;
 extern int         mock_import_ubuf_errors;
-extern int         mock_inet_add_offload_errors;
-extern int         mock_inet6_add_offload_errors;
-extern int         mock_ip6_xmit_errors;
-extern int         mock_ip_queue_xmit_errors;
 extern bool        mock_ipv6;
 extern bool        mock_ipv6_default;
 extern int         mock_kernel_write_bytes;
@@ -233,6 +226,7 @@ extern int         mock_link_mbps;
 extern int         mock_log_mallocs;
 extern int         mock_log_wakeups;
 extern int         mock_log_rcu_sched;
+extern int         mock_log_udp;
 extern int         mock_max_grants;
 extern int         mock_max_skb_frags;
 extern __u16       mock_min_default_port;
@@ -251,6 +245,7 @@ extern int         mock_prepare_to_wait_errors;
 extern int         mock_prepare_to_wait_status;
 extern char        mock_printk_output[];
 extern int         mock_queue_index;
+extern int         mock_register_pernet_errors;
 extern int         mock_register_protosw_errors;
 extern int         mock_register_qdisc_errors;
 extern int         mock_register_sysctl_errors;
@@ -260,7 +255,6 @@ extern void      **mock_rht_walk_results;
 extern int         mock_rht_num_walk_results;
 extern int         mock_route_errors;
 extern int         mock_signal_pending;
-extern int         mock_skb_segment_errors;
 extern int         mock_sock_holds;
 extern u64         mock_softirq_pending_mask;
 extern int         mock_sysctl_intval;
@@ -271,10 +265,10 @@ extern struct mem_cgroup
 extern int         mock_total_spin_locks;
 extern int         mock_trylock_errors;
 extern u64         mock_tt_cycles;
+extern int         mock_udp_create_errors;
 extern int         mock_vmalloc_errors;
 extern int         mock_wait_intr_irq_errors;
 extern int         mock_xmit_log_verbose;
-extern int         mock_xmit_log_hijack;
 extern char        mock_xmit_prios[];
 
 extern struct task_struct *current_task;
@@ -304,6 +298,7 @@ unsigned int
 void        mock_get_page(struct page *page);
 struct homa_net
 	   *mock_hnet(int index, struct homa *homa);
+int         mock_ip4_dst_hoplimit(const struct dst_entry *dst);
 bool        mock_is_locked(void *lock);
 void        mock_local_bh_disable(void);
 void        mock_local_bh_enable(void);
@@ -372,6 +367,12 @@ struct sk_buff *
 	    mock_tcp_skb(struct in6_addr *saddr, struct in6_addr *daddr,
 			 int sequence, int extra_bytes);
 void        mock_teardown(void);
+int         mock_udp_create(struct net *net, struct udp_port_cfg *cfg,
+			    struct socket **result);
+void        mock_udp_log_xmit(struct sk_buff *skb, u8 tos);
+void        mock_udp_push(struct sk_buff *skb, const char *name, u8 tos,
+			  __be32 label, __be16 sport, __be16 dport,
+			  bool nocheck);
 void       *mock_vmalloc(size_t size);
 
 #endif /* _HOMA_MOCK_H */
