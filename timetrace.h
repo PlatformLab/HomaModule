@@ -130,6 +130,7 @@ void      tt_dbg2(char *msg, ...);
 void      tt_dbg3(char *msg, ...);
 u64       tt_find_oldest(int *pos);
 void      tt_get_messages(char *buffer, size_t length);
+bool      tt_parse_homa_pkt(struct sk_buff *skb, struct homa_pkt_info *info);
 void      tt_print_file(char *path);
 void      tt_printk(void);
 int       tt_proc_open(struct inode *inode, struct file *file);

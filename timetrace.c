@@ -14,30 +14,13 @@
  */
 //#define TT_KERNEL 1
 #endif /* __UNIT_TEST__ */
-#ifdef TT_KERNEL
-extern struct tt_buffer *tt_linux_buffers[];
-extern void       (*tt_linux_freeze)(void);
-extern atomic_t  *tt_linux_freeze_count;
-extern atomic_t   tt_linux_freeze_no_homa;
-extern int       *tt_linux_homa_temp;
-extern int        tt_linux_homa_temp_default[16];
-extern void       (*tt_linux_inc_metrics)(int metric, u64 count);
-extern void       (*tt_linux_record)(struct tt_buffer *buffer, u64 timestamp,
-				     const char *format, u32 arg0, u32 arg1,
-				     u32 arg2, u32 arg3);
-extern void       tt_linux_skip_metrics(int metric, u64 count);
-extern void       (*tt_linux_printk)(void);
-extern void       (*tt_linux_dbg1)(char *msg, ...);
-extern void       (*tt_linux_dbg2)(char *msg, ...);
-extern void       (*tt_linux_dbg3)(char *msg, ...);
-extern void       tt_linux_nop(void);
-extern void       homa_trace(u64 u0, u64 u1, int i0, int i1);
 
-extern void       ltt_record_nop(struct tt_buffer *buffer, u64 timestamp,
+void       ltt_record_nop(struct tt_buffer *buffer, u64 timestamp,
 				 const char *format, u32 arg0, u32 arg1,
 				 u32 arg2, u32 arg3);
-#endif
 void       tt_inc_metric(int metric, u64 count);
+void       tt_linux_nop(void);
+void       tt_linux_skip_metrics(int metric, u64 count);
 
 /* Separate buffers for each core: this eliminates the need for
  * synchronization in tt_record, which improves performance significantly.
@@ -145,6 +128,7 @@ int tt_init(char *proc_file)
 	tt_linux_dbg1 = tt_dbg1;
 	tt_linux_dbg2 = tt_dbg2;
 	tt_linux_dbg3 = tt_dbg3;
+	tt_linux_parse_homa_pkt = tt_parse_homa_pkt;
 	memset(tt_debug_int64, 0, sizeof(tt_debug_int64));
 #endif
 
@@ -212,6 +196,7 @@ void tt_destroy(void)
 		tt_debug_ptr[i] = 0;
 	}
 	tt_linux_homa_temp = tt_linux_homa_temp_default;
+	tt_linux_parse_homa_pkt = tt_linux_parse_homa_pkt_nop;
 #endif
 
 	mutex_unlock(&tt_mutex);
@@ -941,6 +926,54 @@ void tt_inc_metric(int metric, u64 count)
 			+ offsets[metric]);
 	*metric_addr += count;
 #endif /* See strip.py */
+}
+
+/**
+ * tt_parse_homa_pkt() - This function is invoked via tt_linux_parse_homa_pkt
+ * to extract information from a Homa packet (it exists to isolate the main
+ * Linux kernel from knowledge about Homa packet formats).
+ * @skb:    Socket buffer that may contain a Homa packet: an IP packet
+ *          that may or may not contain a Homa packet.
+ * @info    Fields from the Homa packet header will be stored here.
+ * Return:  True means the packet was a Homa packet, so @info was populated.
+ *          false means the packet was not a Homa packet; info is
+ *          unmodified.
+ */
+bool tt_parse_homa_pkt(struct sk_buff *skb, struct homa_pkt_info *info)
+{
+	struct homa_data_hdr *h;
+	int protocol;
+
+	/* Packets without a transport header (e.g. netlink messages) can't
+	 * be Homa packets; skb_transport_header would return garbage for them.
+	 */
+	if (!skb_transport_header_was_set(skb))
+		return false;
+
+	/* Check for Homa protocol. If the network header hasn't been created
+	 * yet, assume it's a Homa packet (Homa never generates any non-Homa
+	 * packets).
+	 */
+	if (skb->network_header != 0) {
+		protocol = (ipv6_hdr(skb)->version == 6) ?
+			   ipv6_hdr(skb)->nexthdr : ip_hdr(skb)->protocol;
+		if (protocol != IPPROTO_HOMA)
+			return false;
+	}
+
+	h = (struct homa_data_hdr *) skb_transport_header(skb);
+	info->type = h->common.type;
+	info->sender_id = be64_to_cpu(h->common.sender_id);
+	if (h->common.type == DATA) {
+		info->offset = ntohl(h->seg.offset);
+		info->msg_length = ntohl(h->msg_length);
+	} else if (h->common.type == GRANT) {
+		struct homa_grant_hdr *grant;
+
+		grant = (struct homa_grant_hdr *) h;
+		info->offset = ntohl(grant->offset);
+	}
+	return true;
 }
 
 /**
