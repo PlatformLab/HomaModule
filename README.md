@@ -8,8 +8,9 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
   Protocol](https://www.usenix.org/system/files/atc21-ousterhout.pdf),
   which appeared in the USENIX Annual Technical Conference in July, 2021.
 
-- A synopsis of the protocol implemented by this module is available in
-  [protocol.md](https://github.com/PlatformLab/HomaModule/blob/main/protocol.md).
+- The protocol implemented by this module is specified in the Internet-Draft
+  [Homa: An RPC Transport Protocol for
+  Datacenters](https://datatracker.ietf.org/doc/draft-ousterhout-tsvwg-homa/).
 
 - As of August 2020, Homa has complete functionality for running real applications,
   and its tail latency is more than 10x better than TCP for all workloads I have

@@ -38,7 +38,10 @@ copies sources to node0 and `cloudlab/bin` holds cluster scripts.
 All `homa_*.c` files compile into one module; `homa_impl.h` holds the global
 `struct homa` (shared across namespaces), `struct homa_net` (per network
 namespace), and shared declarations. `homa.h` is the user-space UAPI;
-`homa_wire.h` defines packet formats (see `protocol.md` for the protocol).
+`homa_wire.h` defines packet formats. The protocol is specified in the
+Internet-Draft draft-ousterhout-tsvwg-homa; the working copy in
+`~/Documents/homa-rfc/draft-ousterhout-tsvwg-homa.md` is more current than
+the published version, so use it when available.
 User API is documented in `man/` (sendmsg/recvmsg-based, not TCP-like).
 
 Main pieces:
