@@ -10,8 +10,9 @@ feel free to contact me (John Ousterhout, ouster@cs.stanford.edu).
    ```
 
 2. Compile Homa: type `make all` in the top-level directory.
-   * The `main` branch is known to work under Linux 6.17.8; I recommend
-     using this branch if you can.
+   * The `main` branch is known to work under Linux 7.3.11 (7.3 is the
+     latest LTS version, from Dec 2026); I recommend using this branch if
+     you can.
    * The branches `rhel8` and `rhel9.5` are known to work with the
      corresponding versions of Red Hat Enterprise Linux. I try to
      keep them up to date with the `main` branch.

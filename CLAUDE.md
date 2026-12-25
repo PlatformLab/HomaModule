@@ -3,8 +3,8 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Homa is a transport protocol (IP protocol 146) implemented as an out-of-tree
-Linux kernel module (`homa.ko`). The `main` branch targets Linux 6.17.8
-(it also compiles under 7.0.14); `rhel8` and `rhel_9.5` branches are
+Linux kernel module (`homa.ko`). The `main` branch targets Linux 7.3;
+`rhel8` and `rhel_9.5` branches are
 backports. A subset of the code is being upstreamed into net-next.
 
 ## Commands

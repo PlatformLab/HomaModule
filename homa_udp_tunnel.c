@@ -51,11 +51,11 @@ int homa_udp_init(struct homa_net *hnet, struct net *net)
 	port.use_udp6_rx_checksums = true;
 	err = udp_sock_create6(net, &port, &udp6);
 	if (err) {
-		udp_tunnel_sock_release(udp4);
+		udp_tunnel_sock_release(udp4->sk);
 		return err;
 	}
-	setup_udp_tunnel_sock(net, udp4, &tunnel);
-	setup_udp_tunnel_sock(net, udp6, &tunnel);
+	setup_udp_tunnel_sock(net, udp4->sk, &tunnel);
+	setup_udp_tunnel_sock(net, udp6->sk, &tunnel);
 	hnet->udp4 = udp4;
 	hnet->udp6 = udp6;
 	return 0;
@@ -70,8 +70,8 @@ int homa_udp_init(struct homa_net *hnet, struct net *net)
  */
 void homa_udp_destroy(struct homa_net *hnet)
 {
-	udp_tunnel_sock_release(hnet->udp4);
-	udp_tunnel_sock_release(hnet->udp6);
+	udp_tunnel_sock_release(hnet->udp4->sk);
+	udp_tunnel_sock_release(hnet->udp6->sk);
 
 	/* Callbacks for packets that arrived before the sockets were
 	 * closed may still be running; wait for them, since hnet will be
