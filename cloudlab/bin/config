@@ -193,7 +193,7 @@ def get_nic_irqs():
     irqs = {}
     f = open("/proc/interrupts")
     for line in f:
-        match = re.match('([0-9]+): .* mlx5_comp([0-9]+)@pci:0000:03:00.1', line)
+        match = re.match(' *([0-9]+): .* mlx5_comp([0-9]+)@pci:0000:03:00.1', line)
         if not match:
             continue
         irq = int(match.group(1))

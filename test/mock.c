@@ -15,7 +15,9 @@
 #include "ccutils.h"
 #include "utils.h"
 
+#include <linux/irq_work.h>
 #include <linux/rhashtable.h>
+#include <linux/hrtimer_bases.h>
 
 #include <errno.h>
 
@@ -407,12 +409,15 @@ unsigned long vmemmap_base;
 kmem_buckets kmalloc_caches[NR_KMALLOC_TYPES];
 #endif
 unsigned long random_kmalloc_seed;
-int __preempt_count;
+unsigned long __preempt_count;
 int cpu_number = 1;
-char sock_flow_table[RPS_SOCK_FLOW_TABLE_SIZE(1024)];
+/* The low-order bits of an rps_tag_ptr hold log2 of the table size. The size
+ * is rps_cpu_mask + 1.
+ */
+struct rps_sock_flow_table sock_flow_table[32] __aligned(32);
 struct net_hotdata net_hotdata = {
 	.rps_cpu_mask = 0x1f,
-	.rps_sock_flow_table = (struct rps_sock_flow_table *) sock_flow_table
+	.rps_sock_flow_table = (rps_tag_ptr) sock_flow_table + 5
 };
 int debug_locks;
 struct static_call_key __SCK__cond_resched;
@@ -732,7 +737,7 @@ int idle_cpu(int cpu)
 }
 
 ssize_t import_iovec(int type, const struct iovec __user *uvector,
-		unsigned int nr_segs, unsigned int fast_segs,
+		unsigned long nr_segs, unsigned int fast_segs,
 		struct iovec **iov, struct iov_iter *iter)
 {
 	ssize_t size;
@@ -749,6 +754,14 @@ ssize_t import_iovec(int type, const struct iovec __user *uvector,
 	iov_iter_init(iter, type, *iov, nr_segs, size);
 	return size;
 }
+
+bool irq_work_queue(struct irq_work *work)
+{
+	return true;
+}
+
+void irq_work_sync(struct irq_work *work)
+{}
 
 int import_ubuf(int rw, void __user *buf, size_t len, struct iov_iter *i)
 {
@@ -1091,7 +1104,7 @@ void *__kmalloc_cache_noprof(struct kmem_cache *s, gfp_t gfpflags, size_t size)
 	return mock_malloc(size, gfpflags, "kfree");
 }
 
-void kvfree_call_rcu(struct rcu_head *head, void *block)
+void kvfree_call_rcu(struct kvfree_rcu_head *head, void *block)
 {
 	if (block == NULL)
 		return;
@@ -1133,6 +1146,11 @@ int kstrtoint(const char *s, unsigned int base, int *res)
 void kvfree(const void *addr)
 {
 	mock_free(addr, "kvfree");
+}
+
+void kvfree_atomic(const void *addr)
+{
+	kvfree(addr);
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
@@ -1613,12 +1631,12 @@ void security_sk_classify_flow(const struct sock *sk,
 		struct flowi_common *flic)
 {}
 
-void setup_udp_tunnel_sock(struct net *net, struct socket *socket,
+void setup_udp_tunnel_sock(struct net *net, struct sock *sk,
 			   struct udp_tunnel_sock_cfg *cfg)
 {
-	struct udp_sock *udp = udp_sk(socket->sk);
+	struct udp_sock *udp = udp_sk(sk);
 
-	rcu_assign_sk_user_data(socket->sk, cfg->sk_user_data);
+	rcu_assign_sk_user_data(sk, cfg->sk_user_data);
 	udp->encap_type = cfg->encap_type;
 	udp->encap_rcv = cfg->encap_rcv;
 	udp->encap_err_rcv = cfg->encap_err_rcv;
@@ -1638,7 +1656,7 @@ int sk_set_peek_off(struct sock *sk, int val)
 	return 0;
 }
 
-void sk_skb_reason_drop(struct sock *sk, struct sk_buff *skb,
+void sk_skb_reason_drop(const struct sock *sk, struct sk_buff *skb,
 		enum skb_drop_reason reason)
 {
 	if (mock_num_drop_reasons < MAX_DROP_REASONS) {
@@ -1889,8 +1907,9 @@ void udp_tunnel6_xmit_skb(struct dst_entry *dst, struct sock *sk,
 /* The memory for the socket is not freed until mock_teardown, so that a
  * second release of the same socket is detected.
  */
-void udp_tunnel_sock_release(struct socket *socket)
+void udp_tunnel_sock_release(struct sock *sk)
 {
+	struct socket *socket = sk->sk_socket;
 	int i;
 
 	for (i = 0; i < mock_num_udp_socks; i++) {
@@ -3303,6 +3322,7 @@ int mock_udp_create(struct net *net, struct udp_port_cfg *cfg,
 	memset(socket, 0, sizeof(*socket));
 	memset(udp, 0, sizeof(*udp));
 	socket->sk = &udp->inet.sk;
+	socket->sk->sk_socket = socket;
 	socket->sk->sk_family = cfg->family;
 	socket->sk->sk_net.net = net;
 	mock_udp_socks[mock_num_udp_socks].socket = socket;

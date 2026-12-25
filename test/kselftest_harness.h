@@ -345,8 +345,8 @@ extern int strcmp(const char *s1, const char *s2);
 	do { \
 		struct in6_addr _a1 = (a), _a2 = (b); \
 		char buf1[INET6_ADDRSTRLEN+2], buf2[INET6_ADDRSTRLEN+2]; \
-		strncpy(buf1, homa_print_ipv6_addr(&_a1), sizeof(buf1)); \
-		strncpy(buf2, homa_print_ipv6_addr(&_a2), sizeof(buf2)); \
+		snprintf(buf1, sizeof(buf1), "%s", homa_print_ipv6_addr(&_a1)); \
+		snprintf(buf2, sizeof(buf2), "%s", homa_print_ipv6_addr(&_a2)); \
 		EXPECT_STREQ(buf1, buf2); \
 	} while(0)
 /**
