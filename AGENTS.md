@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to coding agents when working with code in this repository.
 
 Homa is a transport protocol (IP protocol 146) implemented as an out-of-tree
 Linux kernel module (`homa.ko`). The `main` branch targets Linux 6.17.8
