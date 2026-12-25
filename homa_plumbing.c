@@ -81,7 +81,7 @@ static const struct proto_ops homav6_proto_ops = {
 	.set_peek_off	   = sk_set_peek_off,
 };
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 40)
 #else
 /**
  * homa_recvmsg_proto() - Adapts homa_recvmsg to kernels where
@@ -121,7 +121,7 @@ static struct proto homa_prot = {
 	.setsockopt	   = homa_setsockopt,
 	.getsockopt	   = homa_getsockopt,
 	.sendmsg	   = homa_sendmsg,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 40)
 	.recvmsg	   = homa_recvmsg,
 #else
 	.recvmsg	   = homa_recvmsg_proto,
@@ -141,7 +141,7 @@ static struct proto homav6_prot = {
 	.setsockopt	   = homa_setsockopt,
 	.getsockopt	   = homa_getsockopt,
 	.sendmsg	   = homa_sendmsg,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 40)
 	.recvmsg	   = homa_recvmsg,
 #else
 	.recvmsg	   = homa_recvmsg_proto,

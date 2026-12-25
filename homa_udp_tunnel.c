@@ -16,6 +16,13 @@
 #include "homa_offload.h"
 #endif /* See strip.py */
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+/* In Linux 6.18 these functions take a struct socket. */
+#define setup_udp_tunnel_sock(net, sk, cfg) \
+	setup_udp_tunnel_sock(net, (sk)->sk_socket, cfg)
+#define udp_tunnel_sock_release(sk) udp_tunnel_sock_release((sk)->sk_socket)
+#endif
+
 /**
  * homa_udp_init() - Initialize UDP tunneling for a network namespace.
  * @hnet:    Homa's information about the namespace.
