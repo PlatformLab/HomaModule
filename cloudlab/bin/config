@@ -475,6 +475,10 @@ def config_homa(mod):
     type = get_node_type()
     print("Installing Homa kernel module from %s" % (mod))
     exec_cmd(["sudo", "rmmod", "homa"], check=False)
+
+    # insmod doesn't load the modules that Homa depends on.
+    exec_cmd(["sudo", "modprobe", "-a", "udp_tunnel", "ip6_udp_tunnel"],
+            check=False)
     exec_cmd(["sudo", "bash", "-c", "insmod %s" % (mod)],
             check=True)
 
