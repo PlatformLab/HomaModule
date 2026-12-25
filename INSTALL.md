@@ -13,6 +13,9 @@ feel free to contact me (John Ousterhout, ouster@cs.stanford.edu).
    * The `main` branch is known to work under Linux 7.3.11 (7.3 is the
      latest LTS version, from Dec 2026); I recommend using this branch if
      you can.
+     It should also work under the latest 7.3.x kernel, which is what
+     [GitHub CI](https://github.com/PlatformLab/HomaModule/actions/workflows/ci.yml)
+     builds and tests against.
    * The branches `rhel8` and `rhel9.5` are known to work with the
      corresponding versions of Red Hat Enterprise Linux. I try to
      keep them up to date with the `main` branch.
