@@ -24,10 +24,10 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
 - Please contact me if you have any problems using this repo; I'm happy to
   provide advice and support.
 
-- The head is known to work under Linux 6.17.8; this is where current
-  development occurs. In addition, the head has recently been updated to
-  compile under Linux 7.0.14 (these changes are not actively supported, so
-  they may bit-rot over time; please submit fixes if that happens).
+- The head is known to work under Linux 7.3.11 (7.3 is the latest LTS
+  version, from Dec 2026); this is where current development occurs.
+  It also works under Linux 6.18.71 (6.18 is the previous LTS version, from
+  Dec 2025).
   The branches `rhel8` and `rhel9.5` are known to
   run on the corresdponding versions of Red Hat Enterprise Linux and are
   relatively up to date. They are "officially supported" in that I plan to
@@ -36,8 +36,7 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
 - Other versions of Linux have not been tested and may require code changes
   (typically this is easy to do). If you get Homa working on some other
   version, please submit a pull request with the required code changes (I'll
-  try to include them, like the 7.0.14 changes, if that can be done in a
-  reasonably clean way).
+  try to include them if that can be done in a reasonably clean way).
 
 - In the past, Homa has run under several earlier versions of Linux. There is
   a separate branch for each of these older versions, with names such as
@@ -97,6 +96,7 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
      sysctl mechanism. For details, see the man page `homa.7`.
 
 ## Significant changes
+- December 2026: upgraded to Linux 7.3.
 - December 2026: Homa packets are now carried in UDP datagrams instead of
   using IP protocol 146 on the wire, applications still open Homa sockets
   with IPPROTO_HOMA. TCP hijacking has been removed. Peers must run the

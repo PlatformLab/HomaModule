@@ -929,6 +929,7 @@ void tt_inc_metric(int metric, u64 count)
 #endif /* See strip.py */
 }
 
+#ifdef TT_KERNEL
 /**
  * tt_parse_homa_pkt() - This function is invoked via tt_linux_parse_homa_pkt
  * to extract information from a Homa packet (it exists to isolate the main
@@ -978,6 +979,7 @@ bool tt_parse_homa_pkt(struct sk_buff *skb, struct homa_pkt_info *info)
 	}
 	return true;
 }
+#endif /* TT_KERNEL */
 
 /**
  * tt_record_tcp() - Create a timetrace record for a TCP packet, formatting

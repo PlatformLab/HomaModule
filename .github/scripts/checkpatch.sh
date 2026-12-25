@@ -49,8 +49,9 @@ prepare_tree() {
 
 # Check the diff in file $1 with the options of NIPA
 # (tests/patch/checkpatch/checkpatch.sh). The diff is not in a Linux tree and
-# has no commit message: hence --no-tree, --no-signoff and COMMIT_MESSAGE, and
-# NIPA's ignored types for commit messages are left out.
+# has no commit message: hence --no-tree, --no-signoff, COMMIT_MESSAGE and
+# BAD_COMMIT_SEPARATOR, and NIPA's ignored types for commit messages are left
+# out.
 run_checkpatch() {
 	local diff=$1 result=$work/checkpatch.out
 
@@ -58,7 +59,7 @@ run_checkpatch() {
 	# status is not used; the result is read below.
 	$linux/scripts/checkpatch.pl --strict --codespell --max-line-length=80 \
 		--no-tree --no-signoff --color=never \
-		--ignore=COMMIT_MESSAGE,MACRO_ARG_REUSE,ALLOC_SIZEOF_STRUCT,CAMELCASE,FILE_PATH_CHANGES \
+		--ignore=COMMIT_MESSAGE,BAD_COMMIT_SEPARATOR,MACRO_ARG_REUSE,ALLOC_SIZEOF_STRUCT,CAMELCASE,FILE_PATH_CHANGES \
 		$diff > $result || true
 
 	# In GitHub Actions, a line that starts with "::warning::" shows as an

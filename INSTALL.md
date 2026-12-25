@@ -10,8 +10,14 @@ feel free to contact me (John Ousterhout, ouster@cs.stanford.edu).
    ```
 
 2. Compile Homa: type `make all` in the top-level directory.
-   * The `main` branch is known to work under Linux 6.17.8; I recommend
-     using this branch if you can.
+   * The `main` branch is known to work under Linux 7.3.11 (7.3 is the
+     latest LTS version, from Dec 2026); I recommend using this branch if
+     you can.
+     It should also work under the latest 7.3.x kernel, which is what
+     [GitHub CI](https://github.com/PlatformLab/HomaModule/actions/workflows/ci.yml)
+     builds and tests against.
+     It also works under Linux 6.18.71 (6.18 is the previous LTS version,
+     from Dec 2025).
    * The branches `rhel8` and `rhel9.5` are known to work with the
      corresponding versions of Red Hat Enterprise Linux. I try to
      keep them up to date with the `main` branch.

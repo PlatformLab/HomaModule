@@ -15,6 +15,8 @@ u64 mock_get_cycles(void);
 // Used only in debugging.
 #define ENABLE_TIME_TRACE 1
 
+struct homa_pkt_info;
+
 /* Timetrace implements a circular buffer of entries, each of which
  * consists of a fine-grain timestamp, a short descriptive string, and
  * a few additional values. It's typically used to record times at

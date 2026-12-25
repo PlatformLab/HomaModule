@@ -14,7 +14,8 @@ jobs:
   build-and-test:
     runs-on: ubuntu-24.04
     env:
-      LINUX_VERSION: 6.17.8
+      # CI uses the latest stable release of this series (e.g. 7.3.11).
+      LINUX_SERIES: "7.3"
       # Without vmlinux there is no Module.symvers, so modpost can't
       # resolve kernel symbols; report those as warnings.
       KBUILD_MODPOST_WARN: 1
@@ -30,13 +31,17 @@ jobs:
 
       # The unit tests compile against kernel headers, which need a
       # configured tree; modules_prepare is enough, no vmlinux.
-      - name: Prepare Linux ${{ env.LINUX_VERSION }}
+      - name: Prepare Linux ${{ env.LINUX_SERIES }}
         run: |
-          curl -sSL https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$LINUX_VERSION.tar.xz | tar xJ -C $RUNNER_TEMP
+          url=https://cdn.kernel.org/pub/linux/kernel/v${LINUX_SERIES%%.*}.x
+          LINUX_VERSION=$(curl -fsSL $url/sha256sums.asc |
+            grep -oP "linux-\K${LINUX_SERIES//./\\.}(\.\d+)?(?=\.tar\.xz)" | sort -V | tail -1)
+          echo "Using Linux ${LINUX_VERSION:?no release found for $LINUX_SERIES}"
+          curl -fsSL $url/linux-$LINUX_VERSION.tar.xz | tar xJ -C $RUNNER_TEMP
           cd $RUNNER_TEMP/linux-$LINUX_VERSION
           make defconfig
           # Options the unit tests' mocks assume.
-          scripts/config -e PREEMPT -e DEBUG_PREEMPT -e SECURITY -e SECURITY_NETWORK -d RANDOM_KMALLOC_CACHES
+          scripts/config -e PREEMPT -e DEBUG_PREEMPT -e SECURITY -e SECURITY_NETWORK -e MEMCG -d RANDOM_KMALLOC_CACHES
           make olddefconfig
           make -j$(nproc) modules_prepare
           echo "KDIR=$PWD" >> $GITHUB_ENV
