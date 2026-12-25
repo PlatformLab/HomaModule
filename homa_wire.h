@@ -6,6 +6,7 @@
 #define _HOMA_WIRE_H
 
 #include <linux/skbuff.h>
+#include <linux/udp.h>
 #ifdef __UNIT_TEST__
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
@@ -69,14 +70,14 @@ enum homa_packet_type {
 /**
  * define HOMA_MIN_PKT_LENGTH - Every Homa packet must be padded to at least
  * this length to meet Ethernet frame size limitations. This number includes
- * Homa headers and data, but not IP or Ethernet headers.
+ * Homa headers and data, but not UDP, IP or Ethernet headers.
  */
-#define HOMA_MIN_PKT_LENGTH 26
+#define HOMA_MIN_PKT_LENGTH 18
 
 /**
  * define HOMA_MAX_HEADER - Number of bytes in the largest Homa header.
  */
-#define HOMA_MAX_HEADER 90
+#define HOMA_MAX_HEADER 65
 
 #ifndef __STRIP__ /* See strip.py */
 /**
@@ -97,93 +98,33 @@ enum homa_packet_type {
 
 /**
  * struct homa_common_hdr - Wire format for the first bytes in every Homa
- * packet. This must (mostly) match the format of a TCP header to enable
- * Homa packets to actually be transmitted as TCP packets (and thereby
- * take advantage of TSO and other features).
+ * packet.
  */
 struct homa_common_hdr {
-	/**
-	 * @sport: Port on source machine from which packet was sent.
-	 * Must be in the same position as in a TCP header.
-	 */
-	__be16 sport;
-
-	/**
-	 * @dport: Port on destination that is to receive packet. Must be
-	 * in the same position as in a TCP header.
-	 */
-	__be16 dport;
-
-	/**
-	 * @sequence: corresponds to the sequence number field in TCP headers;
-	 * not used by Homa (may be auto-incremented by TSO).
-	 */
-	__be32 sequence;
-
-	/**
-	 * @ack: Corresponds to the high-order bits of the acknowledgment
-	 * field in TCP headers; not used by Homa.
-	 */
-	char ack[3];
-
-	/**
-	 * @type: Homa packet type (one of the values of the homa_packet_type
-	 * enum). Corresponds to the low-order byte of the ack in TCP.
-	 */
-	u8 type;
-
-	/**
-	 * @doff: High order 4 bits correspond to the Data Offset field of a
-	 * TCP header. In DATA packets they hold the number of 4-byte chunks
-	 * in a homa_data_hdr; used by TSO to determine where the replicated
-	 * header portion ends. For other packets the offset is always 5
-	 * (standard TCP header length); other values may cause some NICs
-	 * (such as Intel E810-C) to drop outgoing data packets when TCP
-	 * hijacking is enabled. The low-order bits are always 0.
-	 */
-	u8 doff;
-
-#ifndef __STRIP__ /* See strip.py */
-	/**
-	 * @flags: Holds TCP flags such as URG, ACK, etc. Not used by Homa
-	 * except for TCP hijacking.
-	 */
-	u8 flags;
-#else /* See strip.py */
-	/** @reserved1: Not used (corresponds to TCP flags). */
-	u8 reserved1;
-#endif /* See strip.py */
-
-	/**
-	 * @window: Corresponds to the window field in TCP headers. Not used
-	 * by HOMA.
-	 */
-	__be16 window;
-
-	/**
-	 * @checksum: occupies the same bytes as the checksum in a TCP
-	 * header. Set by Homa only during TCP hijacking.
-	 */
-	__sum16 checksum;
-
-#ifndef __STRIP__ /* See strip.py */
-	/**
-	 * @urgent: occupies the same bytes as the urgent pointer in a TCP
-	 * header. Not used by Homa except during TCP hijacking.
-	 */
-	__be16 urgent;
-#define HOMA_HIJACK_URGENT 0xb97d
-#else /* See strip.py */
-	/** @reserved2: Not used (corresponds to TCP urgent field). */
-	__be16 reserved2;
-#endif /* See strip.py */
-
 	/**
 	 * @sender_id: the identifier of this RPC as used on the sender (i.e.,
 	 * if the low-order bit is set, then the sender is the server for
 	 * this RPC).
 	 */
 	__be64 sender_id;
+
+	/**
+	 * @sport: Homa port number of the socket from which the packet was
+	 * sent.
+	 */
+	__be16 sport;
+
+	/**
+	 * @dport: Homa port number of the socket that is to receive the
+	 * packet.
+	 */
+	__be16 dport;
+
+	/**
+	 * @type: Homa packet type (one of the values of the homa_packet_type
+	 * enum).
+	 */
+	u8 type;
 } __packed;
 
 /**
@@ -213,9 +154,7 @@ struct homa_ack {
  * structured as a GSO packet with the following format:
  *
  *    |-----------------------|
- *    |                       |
- *    |     data_header       |
- *    |                       |
+ *    |     homa_data_hdr     |
  *    |---------------------- |
  *    |                       |
  *    |                       |
@@ -223,7 +162,7 @@ struct homa_ack {
  *    |                       |
  *    |                       |
  *    |-----------------------|
- *    |      seg_header       |
+ *    |     homa_data_hdr     |
  *    |-----------------------|
  *    |                       |
  *    |                       |
@@ -231,7 +170,7 @@ struct homa_ack {
  *    |                       |
  *    |                       |
  *    |-----------------------|
- *    |      seg_header       |
+ *    |     homa_data_hdr     |
  *    |-----------------------|
  *    |                       |
  *    |                       |
@@ -240,20 +179,17 @@ struct homa_ack {
  *    |                       |
  *    |-----------------------|
  *
- * TSO may not adjust @homa_common_hdr.sequence in the segments, so Homa
- * sprinkles correct offsets (in homa_seg_hdrs) throughout the segment data;
- * TSO/GSO will include a different homa_seg_hdr in each generated packet.
+ * Each GSO chunk contains a complete homa_data_hdr followed by the data
+ * for that chunk.
  */
-struct homa_seg_hdr {
-	/**
-	 * @offset: Offset within message of the first byte of data in
-	 * this segment.
-	 */
-	__be32 offset;
-} __packed;
-
 struct homa_data_hdr {
 	struct homa_common_hdr common;
+
+	/**
+	 * @offset: Offset within message of the first byte of data in
+	 * this packet.
+	 */
+	__be32 offset;
 
 	/** @msg_length: Total #bytes in the message. */
 	__be32 msg_length;
@@ -271,12 +207,9 @@ struct homa_data_hdr {
 	__be32 reserved1;
 #endif /* See strip.py */
 
-	/** @ack: If the @client_id field of this is nonzero, provides info
-	 * about an RPC that the recipient can now safely free. Note: in
-	 * TSO packets this will get duplicated in each of the segments;
-	 * in order to avoid repeated attempts to ack the same RPC,
-	 * homa_gro_receive will clear this field in all segments but the
-	 * first.
+	/**
+	 * @ack: If the @client_id field of this is nonzero, provides info
+	 * about an RPC that the recipient can now safely free.
 	 */
 	struct homa_ack ack;
 
@@ -297,12 +230,17 @@ struct homa_data_hdr {
 	 * (it has already been sent previously).
 	 */
 	u8 retransmit;
-
-	char pad[3];
-
-	/** @seg: First of possibly many segments. */
-	struct homa_seg_hdr seg;
 } __packed;
+
+/**
+ * homa_header() - Return the Homa header of a packet.
+ * @skb:     Packet whose transport header refers to the UDP header.
+ * Return:   The Homa header.
+ */
+static inline void *homa_header(struct sk_buff *skb)
+{
+	return skb_transport_header(skb) + sizeof(struct udphdr);
+}
 
 /**
  * homa_data_len() - Returns the total number of bytes in a DATA packet
@@ -315,8 +253,8 @@ struct homa_data_hdr {
  */
 static inline u32 homa_data_len(struct sk_buff *skb)
 {
-	return skb->len - skb_transport_offset(skb) -
-			sizeof(struct homa_data_hdr);
+	return skb->len - ((u8 *)homa_header(skb) - skb->data) -
+	       sizeof(struct homa_data_hdr);
 }
 
 /**
@@ -331,7 +269,7 @@ static inline int homa_msg_bytes(struct sk_buff *skb)
 	int segs = max_t(int, skb_shinfo(skb)->gso_segs, 1);
 
 	return (int)homa_data_len(skb) -
-	       (segs - 1) * (int)sizeof(struct homa_seg_hdr);
+	       (segs - 1) * (int)sizeof(struct homa_data_hdr);
 }
 
 #ifndef __STRIP__ /* See strip.py */

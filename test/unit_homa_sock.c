@@ -82,6 +82,7 @@ FIXTURE_SETUP(homa_sock)
 }
 FIXTURE_TEARDOWN(homa_sock)
 {
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
@@ -109,14 +110,17 @@ TEST_F(homa_sock, homa_socktab_destroy)
 	mock_sock_release(&hsk1.sock);
 	mock_sock_release(&hsk2.sock);
 	mock_sock_release(&hsk3.sock);
+	homa_net_destroy(hnet);
 }
 
 TEST_F(homa_sock, homa_socktab_start_scan)
 {
 	struct homa_socktab_scan scan;
 
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	homa_init(&self->homa);
+	ASSERT_EQ(0, homa_net_init(self->hnet, &self->homa, &mock_nets[0]));
 	mock_sock_init(&self->hsk, self->hnet, HOMA_MIN_DEFAULT_PORT + 100);
 	EXPECT_EQ(&self->hsk, homa_socktab_start_scan(self->homa.socktab,
 			&scan));
@@ -366,38 +370,10 @@ TEST_F(homa_sock, homa_sock_init__all_ports_in_use)
 	unit_sock_destroy(&hsk3);
 	unit_sock_destroy(&hsk4);
 }
-TEST_F(homa_sock, homa_sock_init__ip_header_length)
-{
-	struct homa_sock hsk_v4, hsk_v6;
-
-	mock_ipv6 = false;
-	mock_sock_init(&hsk_v4, self->hnet, 0);
-	mock_ipv6 = true;
-	mock_sock_init(&hsk_v6, self->hnet, 0);
-	EXPECT_EQ(sizeof(struct iphdr), hsk_v4.ip_header_length);
-	EXPECT_EQ(sizeof(struct ipv6hdr), hsk_v6.ip_header_length);
-	unit_sock_destroy(&hsk_v4);
-	unit_sock_destroy(&hsk_v6);
-}
 TEST_F(homa_sock, homa_sock_init__set_sk_write_space)
 {
 	EXPECT_TRUE(self->hsk.sock.sk_write_space == homa_sock_write_space);
 }
-#ifndef __STRIP__ /* See strip.py */
-TEST_F(homa_sock, homa_sock_init__hijack_tcp)
-{
-	struct homa_sock hijack, no_hijack;
-
-	self->homa.hijack_tcp = 0;
-	mock_sock_init(&no_hijack, self->hnet, 0);
-	self->homa.hijack_tcp = 1;
-	mock_sock_init(&hijack, self->hnet, 0);
-	EXPECT_EQ(IPPROTO_HOMA, no_hijack.sock.sk_protocol);
-	EXPECT_EQ(IPPROTO_TCP, hijack.sock.sk_protocol);
-	unit_sock_destroy(&hijack);
-	unit_sock_destroy(&no_hijack);
-}
-#endif /* See strip.py */
 TEST_F(homa_sock, homa_sock_init__set_sk_destruct)
 {
 	EXPECT_TRUE(self->hsk.sock.sk_destruct == homa_sock_destruct);
@@ -689,6 +665,7 @@ TEST_F(homa_sock, homa_sock_find__same_port_in_different_hnets)
 	sock_put(&hsk2.sock);
 	unit_sock_destroy(&hsk1);
 	unit_sock_destroy(&hsk2);
+	homa_net_destroy(hnet);
 }
 TEST_F(homa_sock, homa_sock_find__skip_zero_reference_count)
 {

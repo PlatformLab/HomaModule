@@ -57,6 +57,7 @@ FIXTURE_SETUP(homa_pool)
 FIXTURE_TEARDOWN(homa_pool)
 {
 	cur_pool = NULL;
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }

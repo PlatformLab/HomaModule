@@ -3,6 +3,7 @@
 #include "homa_impl.h"
 #include "homa_peer.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -42,6 +43,7 @@ FIXTURE_SETUP(homa_peer)
 FIXTURE_TEARDOWN(homa_peer)
 {
 	mock_rcu_free();
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
@@ -149,6 +151,7 @@ TEST_F(homa_peer, homa_peer_free_net__basics)
 	EXPECT_EQ(1, unit_count_routes(&self->homa));
 	EXPECT_EQ(1, self->homa.peertab->num_routes);
 	unit_sock_destroy(&hsk2);
+	homa_net_destroy(hnet2);
 }
 TEST_F(homa_peer, homa_peer_free_net__wait_for_rcu_callbacks)
 {
@@ -304,6 +307,9 @@ TEST_F(homa_peer, homa_route_alloc__success)
 	route = homa_route_alloc(&self->hsk, &key);
 	ASSERT_FALSE(IS_ERR(route));
 	EXPECT_EQ_IP(*ip1111, route->flow.u.ip6.daddr);
+	EXPECT_EQ(IPPROTO_UDP, route->flow.u.ip6.flowi6_proto);
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip6.fl6_sport));
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip6.fl6_dport));
 	EXPECT_EQ(1, refcount_read(&route->refs));
 	EXPECT_EQ(12345, route->access_jiffies);
 	EXPECT_EQ(1, rcuref_read(&route->dst->__rcuref));
@@ -369,9 +375,12 @@ TEST_F(homa_peer, homa_route_alloc__set_saddr_from_socket)
 
 	/* First try: use IPv4 address. */
 	self->hsk.sock.sk_family = AF_INET;
-	homa_route_key_init(&key, &self->hsk, ip1111);
+	homa_route_key_init(&key, &self->hsk, self->client_ip);
 	route = homa_route_alloc(&self->hsk, &key);
 	EXPECT_STREQ("2.4.6.8", homa_print_ipv6_addr(&route->key.saddr));
+	EXPECT_EQ(IPPROTO_UDP, route->flow.u.ip4.flowi4_proto);
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip4.fl4_sport));
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip4.fl4_dport));
 	homa_route_free(&route->rcu_head);
 
 	/* Second try: use IPv4 address. */
@@ -824,6 +833,9 @@ TEST_F(homa_peer, homa_route_pick_victims__EAGAIN_from_rht_walk)
 
 	EXPECT_EQ(1, homa_route_pick_victims(peertab, victims, 5));
 	EXPECT_EQ(routes[1], victims[0]);
+
+	/* Unused walk results would otherwise be seen by teardown. */
+	mock_rht_walk_results = NULL;
 }
 TEST_F(homa_peer, homa_route_pick_victims__filter_idle_jiffies_min)
 {
@@ -901,6 +913,7 @@ TEST_F(homa_peer, homa_route_pick_victims__filter_idle_jiffies_max)
 	EXPECT_EQ(routes[1], victims[0]);
 	EXPECT_EQ(routes[2], victims[1]);
 	unit_sock_destroy(&hsk2);
+	homa_net_destroy(hnet2);
 }
 TEST_F(homa_peer, homa_route_pick_victims__idle_more_than_2_31_jiffies)
 {
@@ -1009,7 +1022,7 @@ TEST_F(homa_peer, homa_route_prefer_evict)
 	EXPECT_EQ(1, homa_route_prefer_evict(peertab, route1, route2));
 
 	unit_sock_destroy(&hsk2);
-	homa_peer_free_net(hnet2);
+	homa_net_destroy(hnet2);
 }
 
 #ifndef __STRIP__ /* See strip.py */

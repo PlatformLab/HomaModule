@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0+
 
 #include "homa_impl.h"
+#include "homa_udp_tunnel.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
@@ -957,21 +958,23 @@ bool tt_parse_homa_pkt(struct sk_buff *skb, struct homa_pkt_info *info)
 	if (skb->network_header != 0) {
 		protocol = (ipv6_hdr(skb)->version == 6) ?
 			   ipv6_hdr(skb)->nexthdr : ip_hdr(skb)->protocol;
-		if (protocol != IPPROTO_HOMA)
+		if (!homa_is_homa(skb, protocol))
 			return false;
 	}
 
-	h = (struct homa_data_hdr *) skb_transport_header(skb);
+	h = homa_header(skb);
 	info->type = h->common.type;
 	info->sender_id = be64_to_cpu(h->common.sender_id);
 	if (h->common.type == DATA) {
-		info->offset = ntohl(h->seg.offset);
+		info->offset = ntohl(h->offset);
 		info->msg_length = ntohl(h->msg_length);
+#ifndef __STRIP__ /* See strip.py */
 	} else if (h->common.type == GRANT) {
 		struct homa_grant_hdr *grant;
 
 		grant = (struct homa_grant_hdr *) h;
 		info->offset = ntohl(grant->offset);
+#endif /* See strip.py */
 	}
 	return true;
 }

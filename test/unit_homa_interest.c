@@ -95,6 +95,7 @@ FIXTURE_SETUP(homa_interest)
 }
 FIXTURE_TEARDOWN(homa_interest)
 {
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }

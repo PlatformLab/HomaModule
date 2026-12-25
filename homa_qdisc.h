@@ -412,6 +412,8 @@ void            homa_qdisc_refresh_from_dql(struct homa_qdisc_dev *qdev);
 int             homa_qdisc_register(void);
 struct homa_qdisc_shared *
 		homa_qdisc_shared_alloc(void);
+void            homa_qdisc_set_gso_partial(struct sk_buff *skb,
+					   struct net_device *dev);
 void            homa_qdisc_shared_free(struct homa_qdisc_shared *qshared);
 void            homa_qdisc_unregister(void);
 int             homa_qdisc_update_link_idle(struct homa_qdisc_dev *qdev,

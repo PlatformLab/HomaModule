@@ -142,6 +142,7 @@ FIXTURE_SETUP(homa_grant)
 }
 FIXTURE_TEARDOWN(homa_grant)
 {
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
