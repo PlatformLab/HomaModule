@@ -26,6 +26,8 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
 
 - The head is known to work under Linux 7.3.11 (7.3 is the latest LTS
   version, from Dec 2026); this is where current development occurs.
+  It also works under Linux 6.18.71 (6.18 is the previous LTS version, from
+  Dec 2025).
   The branches `rhel8` and `rhel9.5` are known to
   run on the corresdponding versions of Red Hat Enterprise Linux and are
   relatively up to date. They are "officially supported" in that I plan to

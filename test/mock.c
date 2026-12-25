@@ -17,7 +17,9 @@
 
 #include <linux/irq_work.h>
 #include <linux/rhashtable.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 #include <linux/hrtimer_bases.h>
+#endif
 
 #include <errno.h>
 
@@ -409,15 +411,27 @@ unsigned long vmemmap_base;
 kmem_buckets kmalloc_caches[NR_KMALLOC_TYPES];
 #endif
 unsigned long random_kmalloc_seed;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+int __preempt_count;
+#else
 unsigned long __preempt_count;
+#endif
 int cpu_number = 1;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+char sock_flow_table[RPS_SOCK_FLOW_TABLE_SIZE(1024)];
+#else
 /* The low-order bits of an rps_tag_ptr hold log2 of the table size. The size
  * is rps_cpu_mask + 1.
  */
 struct rps_sock_flow_table sock_flow_table[32] __aligned(32);
+#endif
 struct net_hotdata net_hotdata = {
 	.rps_cpu_mask = 0x1f,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+	.rps_sock_flow_table = (struct rps_sock_flow_table *) sock_flow_table
+#else
 	.rps_sock_flow_table = (rps_tag_ptr) sock_flow_table + 5
+#endif
 };
 int debug_locks;
 struct static_call_key __SCK__cond_resched;
@@ -1104,7 +1118,11 @@ void *__kmalloc_cache_noprof(struct kmem_cache *s, gfp_t gfpflags, size_t size)
 	return mock_malloc(size, gfpflags, "kfree");
 }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+void kvfree_call_rcu(struct rcu_head *head, void *block)
+#else
 void kvfree_call_rcu(struct kvfree_rcu_head *head, void *block)
+#endif
 {
 	if (block == NULL)
 		return;
@@ -1631,9 +1649,16 @@ void security_sk_classify_flow(const struct sock *sk,
 		struct flowi_common *flic)
 {}
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+void setup_udp_tunnel_sock(struct net *net, struct socket *socket,
+			   struct udp_tunnel_sock_cfg *cfg)
+{
+	struct sock *sk = socket->sk;
+#else
 void setup_udp_tunnel_sock(struct net *net, struct sock *sk,
 			   struct udp_tunnel_sock_cfg *cfg)
 {
+#endif
 	struct udp_sock *udp = udp_sk(sk);
 
 	rcu_assign_sk_user_data(sk, cfg->sk_user_data);
@@ -1656,8 +1681,13 @@ int sk_set_peek_off(struct sock *sk, int val)
 	return 0;
 }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+void sk_skb_reason_drop(struct sock *sk, struct sk_buff *skb,
+		enum skb_drop_reason reason)
+#else
 void sk_skb_reason_drop(const struct sock *sk, struct sk_buff *skb,
 		enum skb_drop_reason reason)
+#endif
 {
 	if (mock_num_drop_reasons < MAX_DROP_REASONS) {
 		mock_drop_reasons[mock_num_drop_reasons] = reason;
@@ -1907,9 +1937,14 @@ void udp_tunnel6_xmit_skb(struct dst_entry *dst, struct sock *sk,
 /* The memory for the socket is not freed until mock_teardown, so that a
  * second release of the same socket is detected.
  */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+void udp_tunnel_sock_release(struct socket *socket)
+{
+#else
 void udp_tunnel_sock_release(struct sock *sk)
 {
 	struct socket *socket = sk->sk_socket;
+#endif
 	int i;
 
 	for (i = 0; i < mock_num_udp_socks; i++) {

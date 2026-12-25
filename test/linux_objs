@@ -13,10 +13,13 @@
 
 VERSION=$(awk '/LINUX_VERSION_CODE/ {print $3; exit}' $1)
 
+V7_3_0=$(( (7 * 65536) + (3 * 256) + 0))
 V7_4_0=$(( (7 * 65536) + (4 * 256) + 0))
 
 if [ $VERSION -ge $V7_4_0 ]; then
     echo rbtree_v7_0_14.o rhashtable_v7_4_0.o xxhash_v7_0_14.o
-else
+elif [ $VERSION -ge $V7_3_0 ]; then
     echo rbtree_v7_0_14.o rhashtable_v7_3_11.o xxhash_v7_0_14.o
+else
+    echo rbtree_v6_18_71.o rhashtable_v6_18_71.o xxhash_v6_18_71.o
 fi
