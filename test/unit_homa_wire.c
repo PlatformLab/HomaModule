@@ -12,7 +12,6 @@
 #include "utils.h"
 
 #ifndef __STRIP__ /* See strip.py */
-#include "homa_hijack.h"
 #include "homa_qdisc.h"
 #endif /* See strip.py */
 
@@ -59,6 +58,7 @@ FIXTURE_SETUP(homa_wire)
 FIXTURE_TEARDOWN(homa_wire)
 {
 	homa_route_release(self->route);
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
@@ -93,7 +93,7 @@ TEST_F(homa_wire, homa_wire_homa_data_len_and_homa_msg_bytes)
 		EXPECT_EQ(0, -PTR_ERR(skb));
 	EXPECT_EQ(4200, end);
 	EXPECT_EQ(3, skb_shinfo(skb)->gso_segs);
-	EXPECT_EQ(4200 + 2 * sizeof(struct homa_seg_hdr), homa_data_len(skb));
+	EXPECT_EQ(4200 + 2 * sizeof(struct homa_data_hdr), homa_data_len(skb));
 	EXPECT_EQ(4200, homa_msg_bytes(skb));
 	kfree_skb(skb);
 }

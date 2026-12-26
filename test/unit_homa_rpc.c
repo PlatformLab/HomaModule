@@ -72,6 +72,7 @@ FIXTURE_SETUP(homa_rpc)
 }
 FIXTURE_TEARDOWN(homa_rpc)
 {
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
@@ -187,6 +188,26 @@ TEST_F(homa_rpc, homa_rpc_alloc_server__already_exists)
 	ASSERT_FALSE(IS_ERR(srpc3));
 	homa_rpc_unlock(srpc3);
 	EXPECT_EQ(srpc3, srpc1);
+}
+TEST_F(homa_rpc, homa_rpc_alloc_server__charge_memcg)
+{
+	struct homa_rpc *srpc;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	unit_log_clear();
+	srpc = homa_rpc_alloc_server(&self->hsk, self->client_ip,
+				     &self->data);
+	ASSERT_FALSE(IS_ERR(srpc));
+	homa_rpc_unlock(srpc);
+
+	/* The RPC isn't charged in RHEL8, but the peer and its route should
+	 * be charged.
+	 */
+	EXPECT_STREQ("kmalloc charged to memcg; kmalloc charged to memcg",
+		     unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
+	homa_rpc_end(srpc);
 }
 TEST_F(homa_rpc, homa_rpc_alloc_server__malloc_error)
 {
@@ -509,7 +530,7 @@ TEST_F(homa_rpc, homa_rpc_end__delete_deferred_skbs_in_homa_qdisc)
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 0);
 	homa_qdisc_defer_homa(qdev, skb);
-	self->data.seg.offset = htonl(2800);
+	self->data.offset = htonl(2800);
 	skb = mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 2800);
 	homa_qdisc_defer_homa(qdev, skb);
@@ -531,15 +552,15 @@ TEST_F(homa_rpc, homa_rpc_end__dead_frags)
 
 	ASSERT_NE(NULL, crpc1);
 	homa_rpc_end(crpc1);
-	EXPECT_EQ(16, self->homa.max_dead_frags);
-	EXPECT_EQ(16, self->hsk.dead_frags);
+	EXPECT_EQ(17, self->homa.max_dead_frags);
+	EXPECT_EQ(17, self->hsk.dead_frags);
 	crpc2 = unit_client_rpc(&self->hsk, UNIT_RCVD_MSG, self->client_ip,
 				self->server_ip, self->server_port,
 				self->client_id+2, 1000, 1000);
 	ASSERT_NE(NULL, crpc2);
 	homa_rpc_end(crpc2);
-	EXPECT_EQ(18, self->homa.max_dead_frags);
-	EXPECT_EQ(18, self->hsk.dead_frags);
+	EXPECT_EQ(19, self->homa.max_dead_frags);
+	EXPECT_EQ(19, self->hsk.dead_frags);
 }
 
 TEST_F(homa_rpc, homa_rpc_abort__server)
@@ -585,7 +606,7 @@ TEST_F(homa_rpc, homa_abort_rpcs__basics)
 	ASSERT_NE(NULL, crpc2);
 	ASSERT_NE(NULL, crpc3);
 	unit_log_clear();
-	homa_abort_rpcs(&self->homa, self->server_ip, 0, -EPROTONOSUPPORT);
+	homa_abort_rpcs(self->hnet, self->server_ip, 0, -EPROTONOSUPPORT);
 	EXPECT_EQ(2, unit_list_length(&self->hsk.ready_rpcs));
 	EXPECT_EQ(0, list_empty(&crpc1->ready_links));
 	EXPECT_EQ(EPROTONOSUPPORT, -crpc1->error);
@@ -612,7 +633,7 @@ TEST_F(homa_rpc, homa_abort_rpcs__multiple_sockets)
 	ASSERT_NE(NULL, crpc2);
 	ASSERT_NE(NULL, crpc3);
 	unit_log_clear();
-	homa_abort_rpcs(&self->homa, self->server_ip, 0, -EPROTONOSUPPORT);
+	homa_abort_rpcs(self->hnet, self->server_ip, 0, -EPROTONOSUPPORT);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.ready_rpcs));
 	EXPECT_EQ(0, list_empty(&crpc1->ready_links));
 	EXPECT_EQ(EPROTONOSUPPORT, -crpc1->error);
@@ -622,6 +643,30 @@ TEST_F(homa_rpc, homa_abort_rpcs__multiple_sockets)
 	EXPECT_EQ(2, unit_list_length(&hsk.active_rpcs));
 	EXPECT_EQ(2, unit_list_length(&hsk.ready_rpcs));
 	unit_sock_destroy(&hsk);
+}
+TEST_F(homa_rpc, homa_abort_rpcs__ignore_other_namespaces)
+{
+	struct homa_rpc *crpc1, *crpc2;
+	struct homa_net *hnet2;
+	struct homa_sock hsk2;
+
+	hnet2 = mock_hnet(1, &self->homa);
+	mock_sock_init(&hsk2, hnet2, self->server_port);
+	crpc1 = unit_client_rpc(&self->hsk, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id, 5000, 1600);
+	crpc2 = unit_client_rpc(&hsk2, UNIT_OUTGOING, self->client_ip,
+				self->server_ip, self->server_port,
+				self->client_id + 2, 5000, 1600);
+	ASSERT_NE(NULL, crpc1);
+	ASSERT_NE(NULL, crpc2);
+	unit_log_clear();
+	homa_abort_rpcs(self->hnet, self->server_ip, 0, -EPROTONOSUPPORT);
+	EXPECT_EQ(EPROTONOSUPPORT, -crpc1->error);
+	EXPECT_EQ(RPC_OUTGOING, crpc2->state);
+	EXPECT_EQ(0, crpc2->error);
+	unit_sock_destroy(&hsk2);
+	homa_net_destroy(hnet2);
 }
 TEST_F(homa_rpc, homa_abort_rpcs__select_addr)
 {
@@ -639,7 +684,7 @@ TEST_F(homa_rpc, homa_abort_rpcs__select_addr)
 	ASSERT_NE(NULL, crpc2);
 	ASSERT_NE(NULL, crpc3);
 	unit_log_clear();
-	homa_abort_rpcs(&self->homa, self->server_ip, self->server_port,
+	homa_abort_rpcs(self->hnet, self->server_ip, self->server_port,
 			-ENOTCONN);
 	EXPECT_EQ(1, unit_list_length(&self->hsk.ready_rpcs));
 	EXPECT_EQ(0, list_empty(&crpc1->ready_links));
@@ -662,7 +707,7 @@ TEST_F(homa_rpc, homa_abort_rpcs__select_port)
 	ASSERT_NE(NULL, crpc2);
 	ASSERT_NE(NULL, crpc3);
 	unit_log_clear();
-	homa_abort_rpcs(&self->homa, self->server_ip, self->server_port,
+	homa_abort_rpcs(self->hnet, self->server_ip, self->server_port,
 			-ENOTCONN);
 	EXPECT_EQ(2, unit_list_length(&self->hsk.ready_rpcs));
 	EXPECT_EQ(0, list_empty(&crpc1->ready_links));
@@ -687,7 +732,7 @@ TEST_F(homa_rpc, homa_abort_rpcs__any_port)
 	ASSERT_NE(NULL, crpc2);
 	ASSERT_NE(NULL, crpc3);
 	unit_log_clear();
-	homa_abort_rpcs(&self->homa, self->server_ip, 0, -ENOTCONN);
+	homa_abort_rpcs(self->hnet, self->server_ip, 0, -ENOTCONN);
 	EXPECT_EQ(0, list_empty(&crpc1->ready_links));
 	EXPECT_EQ(0, list_empty(&crpc2->ready_links));
 	EXPECT_EQ(0, list_empty(&crpc3->ready_links));
@@ -701,7 +746,7 @@ TEST_F(homa_rpc, homa_abort_rpcs__ignore_dead_rpcs)
 	ASSERT_NE(NULL, crpc);
 	crpc->state = RPC_DEAD;
 	unit_log_clear();
-	homa_abort_rpcs(&self->homa, self->server_ip, 0, -ENOTCONN);
+	homa_abort_rpcs(self->hnet, self->server_ip, 0, -ENOTCONN);
 	EXPECT_EQ(0, unit_list_length(&self->hsk.ready_rpcs));
 	crpc->state = RPC_OUTGOING;
 }
@@ -713,7 +758,7 @@ TEST_F(homa_rpc, homa_abort_rpcs__free_server_rpc)
 
 	ASSERT_NE(NULL, srpc);
 	unit_log_clear();
-	homa_abort_rpcs(&self->homa, self->client_ip, 0, 0);
+	homa_abort_rpcs(self->hnet, self->client_ip, 0, 0);
 	EXPECT_EQ(RPC_DEAD, srpc->state);
 }
 
@@ -816,7 +861,7 @@ TEST_F(homa_rpc, homa_rpc_reap__stop_because_of_BATCH_MAX_FRAGS)
 	homa_rpc_end(crpc2);
 	homa_rpc_end(crpc3);
 	EXPECT_STREQ("1234 1236 1238", dead_rpcs(&self->hsk));
-	EXPECT_EQ(21, self->hsk.dead_frags);
+	EXPECT_EQ(22, self->hsk.dead_frags);
 
 	/* First call to rpc_reap reaps only crpc1 (lots of frags). */
 	unit_log_clear();
@@ -914,13 +959,13 @@ TEST_F(homa_rpc, homa_rpc_reap__free_gaps)
 	homa_message_in_init(crpc, 10000);
 #endif /* See strip.py */
 	unit_log_clear();
-	self->data.seg.offset = htonl(1400);
+	self->data.offset = htonl(1400);
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 1400);
 	homa_add_packet(crpc, skb);
 	kfree_skb(skb);
 
-	self->data.seg.offset = htonl(4200);
+	self->data.offset = htonl(4200);
 	skb =  mock_skb_alloc(self->client_ip, self->server_ip,
 			      &self->data.common, 1400, 4200);
 	homa_add_packet(crpc, skb);
@@ -1521,7 +1566,7 @@ TEST_F(homa_rpc, homa_rpc_get_info__HOMA_RPC_RX_READY_and_HOMA_RPC_RX_COPY)
 	EXPECT_EQ(HOMA_RPC_RX_COPY, info.flags);
 
 	/* Second call: all bytes received, but haven't been copied out. */
-	self->data.seg.offset = htonl(1400);
+	self->data.offset = htonl(1400);
 	homa_dispatch_pkts(mock_skb_alloc(self->client_ip, self->server_ip,
 			   &self->data.common, 1000, 0));
 	homa_rpc_get_info(srpc, &info);

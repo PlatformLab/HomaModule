@@ -7,7 +7,7 @@
 #include "homa_pool.h"
 
 /* This file contains functions that manage user-space buffer pools for
- * incoming messges.
+ * incoming messages.
  */
 
 /**
@@ -69,7 +69,8 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	 * homa_recvmsg_args.
 	 */
 	if (region_size > 0x100000000ULL) {
-		homa_sock_set_msg(pool->hsk, "buffer pool cannot be larger than 4 GB");
+		homa_sock_set_msg(pool->hsk,
+				  "buffer pool cannot be larger than 4 GB");
 		return -EINVAL;
 	}
 
@@ -77,13 +78,13 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	 * without GFP_ATOMIC.
 	 */
 	num_bpages = region_size >> HOMA_BPAGE_SHIFT;
-	refs = kmalloc_array(num_bpages, sizeof(atomic_t),
-			     GFP_KERNEL | __GFP_ZERO | __GFP_ACCOUNT |
-			     __GFP_NOWARN);
+	refs = kvmalloc_array(num_bpages, sizeof(atomic_t),
+			      GFP_KERNEL | __GFP_ZERO | __GFP_ACCOUNT |
+			      __GFP_NOWARN);
 	if (!refs)
 		return -ENOMEM;
-	free_stack = kmalloc_array(num_bpages, sizeof(*free_stack),
-				   GFP_KERNEL | __GFP_ACCOUNT | __GFP_NOWARN);
+	free_stack = kvmalloc_array(num_bpages, sizeof(*free_stack),
+				    GFP_KERNEL | __GFP_ACCOUNT | __GFP_NOWARN);
 	if (!free_stack) {
 		result = -ENOMEM;
 		goto error;
@@ -122,8 +123,8 @@ int homa_pool_set_region(struct homa_pool *pool, void __user *region,
 	return 0;
 
 error:
-	kfree(refs);
-	kfree(free_stack);
+	kvfree(refs);
+	kvfree(free_stack);
 	free_percpu(cores);
 	return result;
 }
@@ -154,8 +155,8 @@ void homa_pool_free(struct homa_pool *pool)
 #endif /* __UNIT_TEST__ */
 
 	if (homa_pool_exists(pool)) {
-		kfree(pool->free_stack);
-		kfree(pool->refs);
+		kvfree(pool->free_stack);
+		kvfree(pool->refs);
 		free_percpu(pool->cores);
 		pool->region = NULL;
 	}
@@ -226,7 +227,8 @@ void homa_pool_enqueue(struct homa_pool *pool, struct homa_rpc *rpc)
 {
 	struct homa_rpc *other;
 
-	if (rpc->state == RPC_DEAD || WARN_ON_ONCE(!list_empty(&rpc->buf_links)))
+	if (rpc->state == RPC_DEAD ||
+	    WARN_ON_ONCE(!list_empty(&rpc->buf_links)))
 		return;
 
 	/* Find the first queued RPC that is longer than @rpc. If there is
@@ -285,22 +287,24 @@ int homa_pool_alloc_msg(struct homa_rpc *rpc)
 			 */
 			if (atomic_read(&pool->refs[core->page])
 			    == 1) {
-				core->allocated = 0;
+				WRITE_ONCE(core->allocated, 0);
 				INC_METRIC(bpage_reuses, 1);
 			} else {
 				int index = core->page;
+				atomic_t *ref;
 
 				/* Must check for a race where the other refs
 				 * got dropped just after we checked.
 				 */
 				UNIT_HOOK("rx_pool_race");
-				if (atomic_dec_if_positive(&pool->refs[index]) == 0) {
+				ref = &pool->refs[index];
+				if (atomic_dec_if_positive(ref) == 0) {
 					homa_pool_lock(pool);
 					homa_pool_push_free(pool, index);
 					homa_pool_check_waiting(pool);
 					homa_pool_unlock(pool);
 				}
-				core->page = -1;
+				WRITE_ONCE(core->page, -1);
 			}
 		}
 		if (core->page < 0)
@@ -320,15 +324,15 @@ int homa_pool_alloc_msg(struct homa_rpc *rpc)
 	if (partial != 0) {
 		if (pages_needed > full_pages) {
 			/* Must update the core for the new private page. */
-			core->page = pages[full_pages];
-			core->allocated = 0;
+			WRITE_ONCE(core->page, pages[full_pages]);
+			WRITE_ONCE(core->allocated, 0);
 		}
 		atomic_inc(&pool->refs[core->page]);
 		rpc->msgin.bpage_offsets[rpc->msgin.num_bpages] =
 				((u32)core->page << HOMA_BPAGE_SHIFT) +
 				core->allocated;
 		rpc->msgin.num_bpages++;
-		core->allocated += partial;
+		WRITE_ONCE(core->allocated, core->allocated + partial);
 	}
 
 	tt_record4("Allocated %d bpage pointers on port %d for id %d, num_free now %d",
@@ -384,8 +388,8 @@ int homa_pool_free_bufs(struct homa_pool *pool, int num_buffers, u32 *buffers)
 #ifndef __UPSTREAM__ /* See strip.py */
 	int freed_pages = 0;
 #endif /* See strip.py */
-	int i, result = 0;
 	bool locked = false;
+	int i, result = 0;
 
 	/* Note: a misbehaving application could free the same offset
 	 * multiple times, which could cause buffer space to be shared
@@ -483,8 +487,7 @@ void homa_pool_wakeup_worker(struct work_struct *work)
 		homa_rpc_lock(rpc);
 		if (rpc->state != RPC_DEAD) {
 			tt_record3("Retrying buffer allocation for id %d, port %d, length %d",
-					rpc->id, rpc->hsk->port,
-					rpc->msgin.length);
+				   rpc->id, rpc->hsk->port, rpc->msgin.length);
 			homa_pool_alloc_msg(rpc);
 			if (rpc->msgin.num_bpages > 0)
 				homa_pool_wakeup_rpc(rpc);
@@ -549,7 +552,7 @@ u64 homa_pool_avail_bytes(struct homa_pool *pool)
 		if (page >= 0) {
 			if (atomic_read(&pool->refs[page]) > 1)
 				avail += HOMA_BPAGE_SIZE -
-					 data_race(core->allocated);
+					 READ_ONCE(core->allocated);
 			else
 				avail += HOMA_BPAGE_SIZE;
 		}

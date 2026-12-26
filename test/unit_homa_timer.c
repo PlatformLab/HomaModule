@@ -47,6 +47,7 @@ FIXTURE_SETUP(homa_timer)
 }
 FIXTURE_TEARDOWN(homa_timer)
 {
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
@@ -80,7 +81,8 @@ TEST_F(homa_timer, homa_timer_check_ack)
 	homa_timer_check_ack(srpc);
 	homa_rpc_unlock(srpc);
 	EXPECT_EQ(100, srpc->done_timer_ticks);
-	EXPECT_STREQ("xmit NEED_ACK", unit_log_get());
+	EXPECT_STREQ("padded control packet with 5 bytes; xmit NEED_ACK",
+		     unit_log_get());
 }
 
 #ifndef __STRIP__ /* See strip.py */
@@ -98,7 +100,8 @@ TEST_F(homa_timer, homa_timer_check_rpc__all_granted_bytes_received)
 	homa_timer_check_rpc(crpc);
 	homa_rpc_unlock(crpc);
 	EXPECT_EQ(0, crpc->silent_ticks);
-	EXPECT_STREQ("xmit BUSY", unit_log_get());
+	EXPECT_STREQ("padded control packet with 5 bytes; xmit BUSY",
+		     unit_log_get());
 }
 #endif /* See strip.py */
 TEST_F(homa_timer, homa_timer_check_rpc__no_buffer_space)
@@ -118,7 +121,8 @@ TEST_F(homa_timer, homa_timer_check_rpc__no_buffer_space)
 	homa_timer_check_rpc(crpc);
 	homa_rpc_unlock(crpc);
 	EXPECT_EQ(0, crpc->silent_ticks);
-	EXPECT_STREQ("xmit BUSY", unit_log_get());
+	EXPECT_STREQ("padded control packet with 5 bytes; xmit BUSY",
+		     unit_log_get());
 }
 TEST_F(homa_timer, homa_timer_check_rpc__granted_bytes_not_sent)
 {
@@ -215,7 +219,8 @@ TEST_F(homa_timer, homa_timer_check_rpc__send_NEED_ACK)
 	srpc->msgout.next_xmit_offset = srpc->msgout.length;
 	homa_timer_check_rpc(srpc);
 	EXPECT_EQ(RPC_OUTGOING, srpc->state);
-	EXPECT_STREQ("xmit NEED_ACK", unit_log_get());
+	EXPECT_STREQ("padded control packet with 5 bytes; xmit NEED_ACK",
+		     unit_log_get());
 
 	homa_rpc_unlock(srpc);
 }
@@ -303,7 +308,8 @@ TEST_F(homa_timer, homa_timer_check_rpc__withholding_busy_only_every_resend_inte
 
 	self->homa.timer_ticks = 102;
 	homa_timer_check_rpc(crpc);
-	EXPECT_STREQ("xmit BUSY", unit_log_get());
+	EXPECT_STREQ("padded control packet with 5 bytes; xmit BUSY",
+		     unit_log_get());
 
 	homa_rpc_unlock(crpc);
 }
@@ -417,15 +423,15 @@ TEST_F(homa_timer, homa_timer__reap_dead_rpcs)
 
 	ASSERT_NE(NULL, dead);
 	homa_rpc_end(dead);
-	EXPECT_EQ(16, self->hsk.dead_frags);
+	EXPECT_EQ(17, self->hsk.dead_frags);
 
 	// First call to homa_timer: not enough dead skbs.
-	self->homa.dead_frags_limit = 16;
+	self->homa.dead_frags_limit = 17;
 	homa_timer(&self->homa);
-	EXPECT_EQ(16, self->hsk.dead_frags);
+	EXPECT_EQ(17, self->hsk.dead_frags);
 
 	// Second call to homa_timer: must reap.
-	self->homa.dead_frags_limit = 15;
+	self->homa.dead_frags_limit = 16;
 	homa_timer(&self->homa);
 	EXPECT_EQ(0, self->hsk.dead_frags);
 }

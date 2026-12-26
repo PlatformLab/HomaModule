@@ -52,7 +52,7 @@
  * messages. In cases like this, when a RESEND packet arrives the recipient
  * returns a BUSY packet to indicate that it cannot (or has chosen not to)
  * send the desired packets. When a recipient receives a BUSY packet it resets
- * its timeout mechanism (it will eventually issue aditional RESENDs if the
+ * its timeout mechanism (it will eventually issue additional RESENDs if the
  * desired packets do not arrive, but it will wait longer before doing so).
  *
  * A client that isn't granting a response (e.g. because it is giving

@@ -9,11 +9,11 @@
 #ifdef __UNIT_TEST__
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
-#endif /* __UNIT_TEST__*/
+#endif /* __UNIT_TEST__ */
 #include <net/sch_generic.h>
 #ifdef __UNIT_TEST__
 #pragma GCC diagnostic pop
-#endif /* __UNIT_TEST__*/
+#endif /* __UNIT_TEST__ */
 
 #ifndef __UNIT_TEST__
 #include <linux/rbtree.h>
@@ -329,7 +329,7 @@ struct homa_qdisc_shared {
 	 * off to the NIC but not yet returned after transmission would take
 	 * at least this many microseconds to transmit, then no more packets
 	 * will be queued for the NIC queue until the packets in its
-	 * posession get below this limit. Set externally via sysctl.
+	 * possession get below this limit. Set externally via sysctl.
 	 */
 	int max_nic_queue_usecs;
 
@@ -416,6 +416,8 @@ void            homa_qdisc_refresh_from_dql(struct homa_qdisc_dev *qdev);
 int             homa_qdisc_register(void);
 struct homa_qdisc_shared *
 		homa_qdisc_shared_alloc(void);
+void            homa_qdisc_set_gso_partial(struct sk_buff *skb,
+					   struct net_device *dev);
 void            homa_qdisc_shared_free(struct homa_qdisc_shared *qshared);
 void            homa_qdisc_unregister(void);
 int             homa_qdisc_update_link_idle(struct homa_qdisc_dev *qdev,

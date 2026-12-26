@@ -6,6 +6,7 @@
 #define _TEST_UTILS_H
 
 #include <netinet/in.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 #include <string>
@@ -72,7 +73,9 @@ inline static uint64_t rdtsc(void)
  * needed to invoke sendmsg for Homa. This initializes for the common case;
  * callers may need to set some fields explicitly for less common cases.
  * @hdr:         msghdr argument to sendmsg: will be initialized here.
- * @args:        Homa's sendmsg arguments; will be initialized here.
+ * @args:        Homa's sendmsg arguments; will be initialized here. If the
+ *               message is a request, sendmsg will store the new RPC's id
+ *               in args->id.
  * @iov:         Describes outgoing message.
  * @iovcnt:      Number of entries in @iov.
  * @dest_addr:   Target for the message.
@@ -86,6 +89,7 @@ inline static void init_sendmsg_hdrs(struct msghdr *hdr,
 {
 	args->id = 0;
 	args->completion_cookie = 0;
+	args->id_out = (uintptr_t)&args->id;
 	args->flags = 0;
 	args->reserved = 0;
 
@@ -94,7 +98,7 @@ inline static void init_sendmsg_hdrs(struct msghdr *hdr,
 	hdr->msg_iov = iov;
 	hdr->msg_iovlen = iovcnt;
 	hdr->msg_control = args;
-	hdr->msg_controllen = 0;
+	hdr->msg_controllen = sizeof(*args);
 	hdr->msg_flags = 0;
 }
 

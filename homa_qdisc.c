@@ -77,9 +77,9 @@
  */
 
 #include "homa_impl.h"
-#include "homa_hijack.h"
 #include "homa_qdisc.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #include "timetrace.h"
 
 #include <linux/ethtool.h>
@@ -149,11 +149,12 @@ static struct Qdisc_ops homa_qdisc_ops __read_mostly = {
 };
 
 /**
- * is_homa_pkt() - Return true if @skb is a Homa packet, false otherwise.
+ * homa_is_ip_and_homa() - Return true if @skb is an IPv4 or IPv6 packet
+ * carrying Homa, false otherwise.
  * @skb:    Packet buffer to check.
  * Return:  see above.
  */
-static inline bool is_homa_pkt(struct sk_buff *skb)
+static inline bool homa_is_ip_and_homa(struct sk_buff *skb)
 {
 	int eth_prot, protocol;
 
@@ -164,8 +165,7 @@ static inline bool is_homa_pkt(struct sk_buff *skb)
 		protocol = ipv6_hdr(skb)->nexthdr;
 	else
 		return false;
-	return protocol == IPPROTO_HOMA ||
-		(protocol == IPPROTO_TCP && homa_skb_hijacked(skb));
+	return homa_is_homa(skb, protocol);
 }
 
 /**
@@ -521,6 +521,51 @@ void homa_qdisc_add_queued(struct homa_qdisc_dev *qdev, struct sk_buff *skb)
 }
 
 /**
+ * homa_qdisc_set_gso_partial() - Adjust GSO flags and the UDP header (when
+ * possible) to improve UDP segmentation performance.
+ *
+ * The motivating problem is that some devices (e.g. mlx5) support UDP
+ * GSO only via GSO_PARTIAL, which means all segments in a GSO frame must
+ * be full-size. If SKB_GSO_PARTIAL is not set in @skb, the stack calls
+ * skb_segment in case a short final segment needs to be split off into a
+ * separate packet; this adds about 1 μsec of overhead. If all of @skb's
+ * segments are full-size that is unnecessary, so this function sets
+ * SKB_GSO_PARTIAL to allow the packet to be passed directly to the NIC without
+ * software segmentation. Ideally the flag should be set in homa_outgoing.c,
+ * but that doesn't work because intermediate devices such as VLANs don't
+ * support SKB_GSO_PARTIAL and would then segment the packet fully in software.
+ * By the time we get here we are past all the intermediate devices, with
+ * just the actual NIC hardware left.
+ * @skb:   Homa packet to be transmitted on @dev.
+ * @dev:   Device on which @skb will be transmitted.
+ */
+void homa_qdisc_set_gso_partial(struct sk_buff *skb, struct net_device *dev)
+{
+	struct skb_shared_info *shinfo = skb_shinfo(skb);
+	struct udphdr *uh;
+	__be16 newlen;
+	int bytes;
+
+	if (!(shinfo->gso_type & SKB_GSO_UDP_L4) ||
+	    !(dev->gso_partial_features & NETIF_F_GSO_UDP_L4) ||
+	    skb_header_cloned(skb))
+		return;
+	bytes = skb->len - skb_transport_offset(skb) - sizeof(*uh);
+	if (bytes != shinfo->gso_segs * shinfo->gso_size)
+		return;
+	shinfo->gso_type |= SKB_GSO_PARTIAL;
+
+	/* The NIC replicates the UDP header in each segment, so (as in
+	 * __udp_gso_segment) it must hold the length of a single segment,
+	 * and the pseudo-header checksum seed must match.
+	 */
+	uh = udp_hdr(skb);
+	newlen = htons(sizeof(*uh) + shinfo->gso_size);
+	uh->check = csum16_add(csum16_sub(uh->check, uh->len), newlen);
+	uh->len = newlen;
+}
+
+/**
  * homa_qdisc_enqueue() - Invoked when a new packet becomes available for
  * transmission; this function determines whether to send it immediately
  * or defer it until the NIC queue subsides.
@@ -535,7 +580,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	struct homa_qdisc_dev *qdev = q->qdev;
 	struct homa_qdisc_shared *qshared;
 	struct homa_data_hdr *h;
-	int offset = 0;
+	int max_backlog;
 	int pkt_len;
 
 	/* This function tries to transmit short packets immediately for both
@@ -548,7 +593,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	 */
 	qshared = qdev->hnet->homa->qshared;
 	pkt_len = qdisc_pkt_len(skb);
-	if (!is_homa_pkt(skb)) {
+	if (!homa_is_ip_and_homa(skb)) {
 		/* This is a TCP packet (or something else other than Homa).
 		 * Defer short TCP packets only if they are in the same flow
 		 * as a previously deferred packet for this qdisc.
@@ -563,11 +608,11 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 			homa_qdisc_defer_tcp(q, skb);
 			return NET_XMIT_SUCCESS;
 		}
+		max_backlog = qshared->max_nic_est_backlog_cycles;
 		if (atomic_read(&qdev->total_nic_queue) <=
 		    qdev->max_nic_queue_bytes &&
 		    !homa_qdisc_any_deferred(qdev) &&
-		    homa_qdisc_update_link_idle(qdev, pkt_len,
-				qshared->max_nic_est_backlog_cycles))
+		    homa_qdisc_update_link_idle(qdev, pkt_len, max_backlog))
 			goto enqueue;
 		homa_qdisc_defer_tcp(q, skb);
 		return NET_XMIT_SUCCESS;
@@ -581,6 +626,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 		homa_qdisc_add_queued(qdev, skb);
 		return qdisc_enqueue_tail(skb, sch);
 	}
+	homa_qdisc_set_gso_partial(skb, qdisc_dev(sch));
 
 	/* For Homa packets it's important to use message length, not packet
 	 * length when deciding whether to bypass the pacer. If packet
@@ -593,8 +639,7 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	 * issue any grants, even though the "incoming" data isn't going to
 	 * be transmitted anytime soon.
 	 */
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
-	offset = ntohl(h->seg.offset);
+	h = homa_header(skb);
 	if (h->common.type != DATA ||
 	    ntohl(h->msg_length) < qshared->defer_min_bytes) {
 		homa_qdisc_update_link_idle(qdev, pkt_len, -1);
@@ -611,17 +656,17 @@ int homa_qdisc_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 	 * been drained a bit.
 	 */
 	tt_record3("homa_qdisc_enqueue deferring homa data packet for id %d, offset %d on qid %d",
-		   be64_to_cpu(h->common.sender_id), offset, q->ix);
+		   be64_to_cpu(h->common.sender_id), ntohl(h->offset), q->ix);
 	homa_qdisc_defer_homa(qdev, skb);
 	return NET_XMIT_SUCCESS;
 
 enqueue:
-	if (is_homa_pkt(skb)) {
-		h = (struct homa_data_hdr *)skb_transport_header(skb);
+	if (homa_is_ip_and_homa(skb)) {
+		h = homa_header(skb);
 		if (h->common.type == DATA) {
 			tt_record3("homa_qdisc_enqueue queuing homa data packet for id %d, offset %d on qid %d",
-				   be64_to_cpu(h->common.sender_id), offset,
-				   q->ix);
+				   be64_to_cpu(h->common.sender_id),
+				   ntohl(h->offset), q->ix);
 		}
 	} else {
 		tt_record1("homa_qdisc_enqueue queuing non-homa packet, qid %d",
@@ -718,7 +763,7 @@ void homa_qdisc_defer_tcp(struct homa_qdisc *q, struct sk_buff *skb)
 	u64 now = homa_clock();
 
 	tt_record_tcp("homa_qdisc deferring TCP packet from 0x%x to 0x%x, data bytes %d, seq/ack %u",
-		skb, ip_hdr(skb)->saddr, ip_hdr(skb)->daddr);
+		      skb, ip_hdr(skb)->saddr, ip_hdr(skb)->daddr);
 
 	homa_qdisc_lock_qdev(qdev);
 	__skb_queue_tail(&q->deferred_tcp, skb);
@@ -758,8 +803,8 @@ void homa_qdisc_defer_homa(struct homa_qdisc_dev *qdev, struct sk_buff *skb)
 		struct homa_data_hdr *h;
 		int bytes_left;
 
-		h = (struct homa_data_hdr *)skb_transport_header(skb);
-		bytes_left = rpc->msgout.length - ntohl(h->seg.offset);
+		h = homa_header(skb);
+		bytes_left = rpc->msgout.length - ntohl(h->offset);
 		if (bytes_left < rpc->qrpc.tx_left)
 			WRITE_ONCE(rpc->qrpc.tx_left, bytes_left);
 		rpc->qrpc.qdev = qdev;
@@ -952,8 +997,8 @@ struct sk_buff *homa_qdisc_get_deferred_homa(struct homa_qdisc_dev *qdev)
 	 * sure it's in the right position (if this isn't the FIFO RPC then
 	 * it's position won't change because it is already highest priority).
 	 */
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
-	bytes_left = rpc->msgout.length - (ntohl(h->seg.offset) +
+	h = homa_header(skb);
+	bytes_left = rpc->msgout.length - (ntohl(h->offset) +
 					   homa_msg_bytes(skb));
 	if (bytes_left < qrpc->tx_left)
 		WRITE_ONCE(qrpc->tx_left, bytes_left);
@@ -998,9 +1043,9 @@ int homa_qdisc_xmit_deferred_homa(struct homa_qdisc_dev *qdev)
 
 	pkt_len = qdisc_pkt_len(skb);
 	homa_qdisc_update_link_idle(qdev, pkt_len, -1);
-	h = (struct homa_data_hdr *)skb_transport_header(skb);
+	h = homa_header(skb);
 	tt_record2("homa_qdisc_pacer queuing homa data packet for id %d, offset %d",
-		   be64_to_cpu(h->common.sender_id), ntohl(h->seg.offset));
+		   be64_to_cpu(h->common.sender_id), ntohl(h->offset));
 
 	/* Run the packet through dev_queue_xmit again to transmit it;
 	 * this means it will pass through homa_disc_enqueue again, but
@@ -1243,9 +1288,9 @@ int homa_qdisc_pacer(struct homa_qdisc_dev *qdev)
 		if (idle_time < now && qdev->unfinished) {
 			INC_METRIC(pacer_bubble_cycles, now - idle_time);
 			tt_record3("homa_qdisc_pacer bubble: %d cycles, homa_pending %d, tcp_pending %d",
-				now - idle_time,
-				rb_first_cached(&qdev->deferred_rpcs) != NULL,
-				!list_empty(&qdev->deferred_qdiscs));
+				   now - idle_time,
+				   rb_first_cached(&qdev->deferred_rpcs) !=
+				   NULL, !list_empty(&qdev->deferred_qdiscs));
 		}
 
 		/* Decide whether to transmit a Homa or TCP packet. If
@@ -1362,6 +1407,7 @@ void homa_qdisc_refresh_from_dql(struct homa_qdisc_dev *qdev)
  * homa_qdisc_dointvec() - This function is a wrapper around proc_dointvec. It
  * is invoked to read and write pacer-related sysctl values.
  * @table:    sysctl table describing value to be read or written.
+ * @write:    Nonzero if writing to the sysctl, zero if reading.
  * @buffer:   Address in kernel space of the input/output data.
  * @lenp:     Points to available space in buffer; must be modified to hold
  *            number of bytes actually read or written.

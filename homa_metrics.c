@@ -72,15 +72,14 @@ void homa_metrics_end(void)
 void homa_metric_append(const char *name, u64 value, const char *format, ...)
 {
 	char *new_buffer;
-	size_t new_chars;
 	va_list ap;
 
 	if (!homa_mout.output) {
 #ifdef __UNIT_TEST__
 		homa_mout.capacity =  200;
-#else
+#else /* __UNIT_TEST__ */
 		homa_mout.capacity =  4096;
-#endif
+#endif /* __UNIT_TEST__ */
 		homa_mout.output =  kmalloc(homa_mout.capacity,
 					    GFP_KERNEL_ACCOUNT);
 		if (!homa_mout.output)
@@ -99,14 +98,12 @@ void homa_metric_append(const char *name, u64 value, const char *format, ...)
 		homa_mout.output = new_buffer;
 	}
 
-	new_chars = snprintf(homa_mout.output + homa_mout.length, 60,
-			     "%-30s %20llu ", name, value);
-	homa_mout.length += (new_chars > 60) ? 60 : new_chars;
+	homa_mout.length += scnprintf(homa_mout.output + homa_mout.length, 60,
+				      "%-30s %20llu ", name, value);
 	va_start(ap, format);
-	new_chars = vsnprintf(homa_mout.output + homa_mout.length, 120,
-			      format, ap);
+	homa_mout.length += vscnprintf(homa_mout.output + homa_mout.length,
+				       120, format, ap);
 	va_end(ap);
-	homa_mout.length += (new_chars > 120) ? 120 : new_chars;
 }
 
 /**
@@ -433,9 +430,9 @@ char *homa_metrics_print(void)
 		M("gen3_alt_handoffs", m->gen3_alt_handoffs,
 		  "Gen3 handoffs to secondary core (primary was busy)\n");
 		M("gro_grant_bypasses", m->gro_grant_bypasses,
-		  "Grant packets passed directly to homa_softirq by homa_gro_receive\n");
+		  "Grant packets passed directly to homa_softirq during GRO\n");
 		M("gro_data_bypasses", m->gro_data_bypasses,
-		  "Data packets passed directly to homa_softirq by homa_gro_receive\n");
+		  "Data packets passed directly to homa_softirq during GRO\n");
 		for (i = 0; i < NUM_TEMP_METRICS;  i++) {
 			snprintf(name, sizeof(name), "temp%d", i);
 			M(name, m->temp[i], "Temporary use in testing\n");

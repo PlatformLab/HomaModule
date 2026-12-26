@@ -236,12 +236,6 @@ struct homa_sock {
 	 */
 	bool shutdown;
 
-	/**
-	 * @ip_header_length: Length of IP headers for this socket (depends
-	 * on IPv4 vs. IPv6).
-	 */
-	int ip_header_length;
-
 	/** @slink: Links this socket into a homa_socktab bucket. */
 	struct homa_sock_link *slink;
 
@@ -574,6 +568,35 @@ static inline struct homa_sock *homa_sk(const struct sock *sk)
 static inline bool homa_sock_wmem_avl(struct homa_sock *hsk)
 {
 	return refcount_read(&hsk->sock.sk_wmem_alloc) < hsk->sock.sk_sndbuf;
+}
+
+/**
+ * homa_sock_kzalloc() - Allocate zeroed memory with GFP_ATOMIC, charging it
+ * to the memory cgroup of a socket (if the socket has one).
+ * @hsk:   Socket whose memory cgroup should be charged.
+ * @size:  Number of bytes to allocate.
+ * Return: The new memory, or NULL if it couldn't be allocated.
+ */
+static inline void *homa_sock_kzalloc(struct homa_sock *hsk, size_t size)
+{
+	struct mem_cgroup *memcg, *old;
+	void *result;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
+	memcg = hsk->sock.sk_memcg;
+#else
+	memcg = mem_cgroup_from_sk(&hsk->sock);
+#endif
+	if (!memcg)
+		return kzalloc(size, GFP_ATOMIC);
+
+	/* Callers may run in softirq context, where current is unrelated
+	 * to @hsk, so the memcg must be specified explicitly.
+	 */
+	old = set_active_memcg(memcg);
+	result = kzalloc(size, GFP_ATOMIC | __GFP_ACCOUNT);
+	set_active_memcg(old);
+	return result;
 }
 
 /**

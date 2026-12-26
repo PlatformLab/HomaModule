@@ -3,6 +3,7 @@
 #include "homa_impl.h"
 #include "homa_qdisc.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -27,6 +28,7 @@ static struct sk_buff *new_test_skb(struct homa_rpc *rpc,
 				    int length)
 {
 	struct homa_data_hdr data;
+	struct udphdr udp;
 	struct sk_buff *skb;
 
 	data.common = (struct homa_common_hdr){
@@ -35,10 +37,14 @@ static struct sk_buff *new_test_skb(struct homa_rpc *rpc,
 		.type = DATA,
 		.sender_id = cpu_to_be64(rpc->id)
 	};
+	data.offset = htonl(offset);
 	data.msg_length = htonl(rpc->msgout.length);
-	data.seg.offset = htonl(offset);
-	skb = mock_raw_skb(saddr, daddr, IPPROTO_HOMA,
-			   sizeof(data) + length);
+	udp = (struct udphdr){.source = htons(HOMA_UDP_PORT),
+			      .dest = htons(HOMA_UDP_PORT),
+			      .len = htons(sizeof(udp) + sizeof(data) + length)};
+	skb = mock_raw_skb(saddr, daddr, IPPROTO_UDP,
+			   sizeof(udp) + sizeof(data) + length);
+	memcpy(skb_put(skb, sizeof(udp)), &udp, sizeof(udp));
 	memcpy(skb_put(skb, sizeof(data)), &data, sizeof(data));
 	if (length != 0)
 		unit_fill_data(skb_put(skb, length), length, 0);
@@ -189,6 +195,7 @@ FIXTURE_TEARDOWN(homa_qdisc)
 			homa_qdisc_destroy(self->qdiscs[i]);
 		kfree(self->qdiscs[i]);
 	}
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	homa_qdisc_unregister();
 	unit_teardown();
@@ -308,6 +315,7 @@ TEST_F(homa_qdisc, homa_qdisc_get__use_existing)
 	homa_qdisc_qdev_put(qdev2);
 	homa_qdisc_qdev_put(qdev);
 	homa_qdisc_qdev_put(qdev);
+	homa_net_destroy(mock_hnet(1, &self->homa));
 }
 TEST_F(homa_qdisc, homa_qdisc_qdev_get__race_when_creating)
 {
@@ -389,6 +397,8 @@ TEST_F(homa_qdisc, homa_qdisc_qdev_put)
 	homa_qdisc_qdev_put(qdev3);
 	homa_qdisc_qdev_put(qdev1);
 	EXPECT_EQ(0, unit_list_length(&self->homa.qshared->qdevs));
+	homa_net_destroy(mock_hnet(1, &self->homa));
+	homa_net_destroy(mock_hnet(2, &self->homa));
 }
 
 TEST_F(homa_qdisc, homa_qdisc_dev_callback)
@@ -563,6 +573,115 @@ TEST_F(homa_qdisc, homa_qdisc_add_queued__fix_lag)
 	kfree_skb(skb);
 }
 
+TEST_F(homa_qdisc, homa_qdisc_set_gso_partial__pkt_doesnt_request_udp_gso)
+{
+	int hdr = sizeof(struct homa_data_hdr);
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+
+	crpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, &self->client_ip,
+			       &self->server_ip, self->client_port,
+			       self->server_id, 100, 10000);
+	skb = new_test_skb(crpc, &self->addr, &self->addr2, 0, hdr + 1000);
+	skb_shinfo(skb)->gso_size = hdr + 500;
+	skb_shinfo(skb)->gso_segs = 2;
+	self->dev->gso_partial_features = NETIF_F_GSO_UDP_L4;
+
+	homa_qdisc_set_gso_partial(skb, self->dev);
+	EXPECT_EQ(0, skb_shinfo(skb)->gso_type);
+	kfree_skb(skb);
+}
+TEST_F(homa_qdisc, homa_qdisc_set_gso_partial__device_doesnt_support_partial_gso)
+{
+	int hdr = sizeof(struct homa_data_hdr);
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+
+	/* (Typically, when the device doesn't support partial GSO it actually
+	 * supports full GSO, in which case there's no need to modify the
+	 * packet)
+	 */
+
+	crpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, &self->client_ip,
+			       &self->server_ip, self->client_port,
+			       self->server_id, 100, 10000);
+	skb = new_test_skb(crpc, &self->addr, &self->addr2, 0, hdr + 1000);
+	skb_shinfo(skb)->gso_type = SKB_GSO_UDP_L4;
+	skb_shinfo(skb)->gso_size = hdr + 500;
+	skb_shinfo(skb)->gso_segs = 2;
+
+	homa_qdisc_set_gso_partial(skb, self->dev);
+	EXPECT_EQ(SKB_GSO_UDP_L4, skb_shinfo(skb)->gso_type);
+	kfree_skb(skb);
+}
+TEST_F(homa_qdisc, homa_qdisc_set_gso_partial__header_cloned)
+{
+	int hdr = sizeof(struct homa_data_hdr);
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+
+	crpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, &self->client_ip,
+			       &self->server_ip, self->client_port,
+			       self->server_id, 100, 10000);
+	skb = new_test_skb(crpc, &self->addr, &self->addr2, 0, hdr + 1000);
+	skb_shinfo(skb)->gso_type = SKB_GSO_UDP_L4;
+	skb_shinfo(skb)->gso_size = hdr + 500;
+	skb_shinfo(skb)->gso_segs = 2;
+	self->dev->gso_partial_features = NETIF_F_GSO_UDP_L4;
+	skb->cloned = 1;
+	atomic_set(&skb_shinfo(skb)->dataref, 2);
+
+	homa_qdisc_set_gso_partial(skb, self->dev);
+	EXPECT_EQ(SKB_GSO_UDP_L4, skb_shinfo(skb)->gso_type);
+	skb->cloned = 0;
+	atomic_set(&skb_shinfo(skb)->dataref, 1);
+	kfree_skb(skb);
+}
+TEST_F(homa_qdisc, homa_qdisc_set_gso_partial__short_last_segment)
+{
+	int hdr = sizeof(struct homa_data_hdr);
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+
+	crpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, &self->client_ip,
+			       &self->server_ip, self->client_port,
+			       self->server_id, 100, 10000);
+	skb = new_test_skb(crpc, &self->addr, &self->addr2, 0, hdr + 990);
+	skb_shinfo(skb)->gso_type = SKB_GSO_UDP_L4;
+	skb_shinfo(skb)->gso_size = hdr + 500;
+	skb_shinfo(skb)->gso_segs = 2;
+	self->dev->gso_partial_features = NETIF_F_GSO_UDP_L4;
+
+	homa_qdisc_set_gso_partial(skb, self->dev);
+	EXPECT_EQ(SKB_GSO_UDP_L4, skb_shinfo(skb)->gso_type);
+	kfree_skb(skb);
+}
+TEST_F(homa_qdisc, homa_qdisc_set_gso_partial__all_segments_full)
+{
+	int hdr = sizeof(struct homa_data_hdr);
+	struct homa_rpc *crpc;
+	struct sk_buff *skb;
+
+	crpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, &self->client_ip,
+			       &self->server_ip, self->client_port,
+			       self->server_id, 100, 10000);
+	skb = new_test_skb(crpc, &self->addr, &self->addr2, 0, hdr + 1000);
+	skb_shinfo(skb)->gso_type = SKB_GSO_UDP_L4;
+	skb_shinfo(skb)->gso_size = hdr + 500;
+	skb_shinfo(skb)->gso_segs = 2;
+	self->dev->gso_partial_features = NETIF_F_GSO_UDP_L4;
+	udp_hdr(skb)->check = htons(0x1234);
+
+	homa_qdisc_set_gso_partial(skb, self->dev);
+	EXPECT_EQ(SKB_GSO_UDP_L4 | SKB_GSO_PARTIAL, skb_shinfo(skb)->gso_type);
+	EXPECT_EQ(sizeof(struct udphdr) + hdr + 500,
+		  ntohs(udp_hdr(skb)->len));
+
+	/* The length in the checksum seed drops by hdr + 500. */
+	EXPECT_EQ(0x1234 - (hdr + 500), ntohs(udp_hdr(skb)->check));
+	kfree_skb(skb);
+}
+
 TEST_F(homa_qdisc, homa_qdisc_enqueue__short_tcp_packet)
 {
 	struct homa_qdisc *q = init_qdisc(self->qdiscs[3]);
@@ -687,6 +806,29 @@ TEST_F(homa_qdisc, homa_qdisc_enqueue__dont_defer_skb)
 	EXPECT_EQ(3100, atomic_read(&q->qdev->total_nic_queue));
 	EXPECT_EQ(NULL, homa_qdisc_cb(skb)->dont_defer_skb);
 }
+TEST_F(homa_qdisc, homa_qdisc_enqueue__set_gso_partial)
+{
+	struct homa_qdisc *q = init_qdisc(self->qdiscs[3]);
+	int hdr = sizeof(struct homa_data_hdr);
+	struct sk_buff *skb, *to_free;
+	struct homa_rpc *crpc;
+
+	crpc = unit_server_rpc(&self->hsk, UNIT_OUTGOING, &self->client_ip,
+			       &self->server_ip, self->client_port,
+			       self->server_id, 100, 10000);
+	ASSERT_NE(NULL, crpc);
+
+	skb = new_test_skb(crpc, &self->addr, &self->addr2, 0, hdr + 1000);
+	skb_shinfo(skb)->gso_type = SKB_GSO_UDP_L4;
+	skb_shinfo(skb)->gso_size = hdr + 500;
+	skb_shinfo(skb)->gso_segs = 2;
+	self->dev->gso_partial_features = NETIF_F_GSO_UDP_L4;
+	to_free = NULL;
+
+	EXPECT_EQ(NET_XMIT_SUCCESS, homa_qdisc_enqueue(skb, q->qdisc,
+						       &to_free));
+	EXPECT_EQ(SKB_GSO_UDP_L4 | SKB_GSO_PARTIAL, skb_shinfo(skb)->gso_type);
+}
 TEST_F(homa_qdisc, homa_qdisc_enqueue__short_homa_message)
 {
 	struct homa_qdisc *q = init_qdisc(self->qdiscs[3]);
@@ -723,8 +865,8 @@ TEST_F(homa_qdisc, homa_qdisc_enqueue__short_final_packet_in_long_message)
 	ASSERT_NE(NULL, crpc);
 
 	atomic64_set(&q->qdev->link_idle_time, 1000000);
+	self->data.offset = htonl(2800);
 	self->data.msg_length = htonl(3000);
-	self->data.seg.offset = htonl(2800);
 	skb = new_test_skb(crpc, &self->addr, &self->addr2, 7000, 100);
 	to_free = NULL;
 	unit_log_clear();
@@ -2407,6 +2549,7 @@ TEST_F(homa_qdisc, homa_qdisc_pacer_check__enqueue_packet)
 
 	homa_qdisc_qdev_put(qdev);
 	homa_qdisc_qdev_put(qdev2);
+	homa_net_destroy(mock_hnet(1, &self->homa));
 }
 TEST_F(homa_qdisc, homa_qdisc_pacer_check__no_deferred_rpcs)
 {
@@ -2433,6 +2576,7 @@ TEST_F(homa_qdisc, homa_qdisc_pacer_check__no_deferred_rpcs)
 
 	homa_qdisc_qdev_put(qdev);
 	homa_qdisc_qdev_put(qdev2);
+	homa_net_destroy(mock_hnet(1, &self->homa));
 }
 TEST_F(homa_qdisc, homa_qdisc_pacer_check__lag_not_long_enough)
 {

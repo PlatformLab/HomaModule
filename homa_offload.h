@@ -53,15 +53,12 @@ struct homa_offload_core {
 };
 DECLARE_PER_CPU(struct homa_offload_core, homa_offload_core);
 
-int      homa_gro_complete(struct sk_buff *skb, int thoff);
+int      homa_gro_complete(struct sock *sk, struct sk_buff *skb, int hoffset);
 void     homa_gro_gen2(struct homa *homa, struct sk_buff *skb);
 void     homa_gro_gen3(struct homa *homa, struct sk_buff *skb);
-struct sk_buff *homa_gro_receive(struct list_head *gro_list,
+struct sk_buff *homa_gro_receive(struct sock *sk, struct list_head *held_list,
 				 struct sk_buff *skb);
-struct sk_buff *homa_gso_segment(struct sk_buff *skb,
-				 netdev_features_t features);
-int      homa_offload_end(void);
-int      homa_offload_init(void);
+void     homa_offload_init(void);
 void     homa_send_ipis(void);
 void     homa_set_softirq_cpu(struct sk_buff *skb, int cpu);
 
@@ -77,9 +74,9 @@ static inline bool homa_softirq_pending(int cpu)
 #ifndef __UNIT_TEST__
 	return test_bit(NAPI_STATE_SCHED,
 			&per_cpu(softnet_data, cpu).backlog.state);
-#else
+#else /* __UNIT_TEST__ */
 	return mock_softirq_pending(cpu);
-#endif
+#endif /* __UNIT_TEST__ */
 }
 
 #endif /* _HOMA_OFFLOAD_H */

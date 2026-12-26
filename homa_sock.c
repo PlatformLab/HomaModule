@@ -9,7 +9,6 @@
 
 #ifndef __STRIP__ /* See strip.py */
 #include "homa_grant.h"
-#include "homa_hijack.h"
 #endif /* See strip.py */
 
 /**
@@ -211,8 +210,6 @@ int homa_sock_init(struct homa_sock *hsk)
 
 	hsk->is_server = false;
 	hsk->shutdown = false;
-	hsk->ip_header_length = (hsk->inet.sk.sk_family == AF_INET) ?
-				sizeof(struct iphdr) : sizeof(struct ipv6hdr);
 	homa_sock_set_msg(hsk, "no error");
 	spin_lock_init(&hsk->main_lock);
 	atomic_set(&hsk->protect_count, 0);
@@ -240,7 +237,6 @@ int homa_sock_init(struct homa_sock *hsk)
 	hsk->sock.sk_sndbuf = homa->wmem_max;
 	sock_set_flag(&hsk->inet.sk, SOCK_RCU_FREE);
 	hsk->sock.sk_write_space = homa_sock_write_space;
-	IF_NO_STRIP(homa_hijack_sock_init(hsk));
 
 	/* This is needed to prevent blocking when allocating memory in
 	 * functions like ip_route_output_flow, which could be invoked
@@ -255,9 +251,9 @@ int homa_sock_init(struct homa_sock *hsk)
 	spin_lock_bh(&socktab->write_lock);
 #ifdef __UNIT_TEST__
 	abort_count = 2;
-#else
+#else /* __UNIT_TEST__ */
 	abort_count = HOMA_NUM_DEFAULT_PORTS;
-#endif
+#endif /* __UNIT_TEST__ */
 	port = hnet->prev_default_port;
 	while (1) {
 		port++;
@@ -455,7 +451,8 @@ void homa_sock_destroy(struct sock *sk)
 	while (!list_empty(&hsk->dead_rpcs)) {
 		if (!homa_rpc_reap(hsk)) {
 			if (homa_clock() > warn_time)
-				WARN_ONCE(true, "homa_sock_destroy: reap seems hung");
+				WARN_ONCE(true, "%s: reap seems hung",
+					  __func__);
 		}
 		cond_resched();
 	}

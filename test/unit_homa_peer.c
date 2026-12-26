@@ -5,6 +5,7 @@
 #include "homa_impl.h"
 #include "homa_peer.h"
 #include "homa_rpc.h"
+#include "homa_udp_tunnel.h"
 #define KSELFTEST_NOT_MAIN 1
 #include "kselftest_harness.h"
 #include "ccutils.h"
@@ -44,6 +45,7 @@ FIXTURE_SETUP(homa_peer)
 FIXTURE_TEARDOWN(homa_peer)
 {
 	mock_rcu_free();
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
@@ -151,6 +153,7 @@ TEST_F(homa_peer, homa_peer_free_net__basics)
 	EXPECT_EQ(1, unit_count_routes(&self->homa));
 	EXPECT_EQ(1, self->homa.peertab->num_routes);
 	unit_sock_destroy(&hsk2);
+	homa_net_destroy(hnet2);
 }
 TEST_F(homa_peer, homa_peer_free_net__wait_for_rcu_callbacks)
 {
@@ -172,7 +175,7 @@ TEST_F(homa_peer, homa_route_delete_fn)
 	struct homa_route *route;
 
 	route = homa_route_get(&self->hsk, ip3333);
-	homa_route_delete_fn(route, NULL);
+	homa_route_delete_fn(route, self->homa.peertab);
 	EXPECT_EQ(1, refcount_read(&route->refs));
 	EXPECT_EQ(NULL, route->peer);
 }
@@ -209,6 +212,19 @@ TEST_F(homa_peer, homa_peer_alloc__success)
 	EXPECT_EQ(INT_MAX, peer->unsched_cutoffs[HOMA_MAX_PRIORITIES-2]);
 	EXPECT_EQ(0, peer->cutoff_version);
 #endif /* See strip.py */
+	homa_peer_free(peer);
+}
+TEST_F(homa_peer, homa_peer_alloc__charge_memcg)
+{
+	struct homa_peer *peer;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	unit_log_clear();
+	peer = homa_peer_alloc(&self->hsk, ip1111);
+	ASSERT_FALSE(IS_ERR(peer));
+	EXPECT_STREQ("kmalloc charged to memcg", unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
 	homa_peer_free(peer);
 }
 TEST_F(homa_peer, homa_peer_alloc__kmalloc_error)
@@ -293,12 +309,30 @@ TEST_F(homa_peer, homa_route_alloc__success)
 	route = homa_route_alloc(&self->hsk, &key);
 	ASSERT_FALSE(IS_ERR(route));
 	EXPECT_EQ_IP(*ip1111, route->flow.u.ip6.daddr);
+	EXPECT_EQ(IPPROTO_UDP, route->flow.u.ip6.flowi6_proto);
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip6.fl6_sport));
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip6.fl6_dport));
 	EXPECT_EQ(1, refcount_read(&route->refs));
 	EXPECT_EQ(12345, route->access_jiffies);
 	EXPECT_EQ(1, atomic_read(&route->dst->__refcnt));
 #ifndef __STRIP__ /* See strip.py */
 	EXPECT_EQ(1, homa_metrics_per_cpu()->route_allocs);
 #endif /* See strip.py */
+	homa_route_free(&route->rcu_head);
+}
+TEST_F(homa_peer, homa_route_alloc__charge_memcg)
+{
+	struct homa_route_key key;
+	struct homa_route *route;
+
+	/* Any non-NULL value works as a memcg. */
+	self->hsk.sock.sk_memcg = (struct mem_cgroup *)&self->hsk;
+	homa_route_key_init(&key, &self->hsk, ip1111);
+	unit_log_clear();
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_STREQ("kmalloc charged to memcg", unit_log_get());
+	self->hsk.sock.sk_memcg = NULL;
 	homa_route_free(&route->rcu_head);
 }
 TEST_F(homa_peer, homa_route_alloc__kmalloc_error)
@@ -315,6 +349,27 @@ TEST_F(homa_peer, homa_route_alloc__kmalloc_error)
 	EXPECT_EQ(1, homa_metrics_per_cpu()->peer_kmalloc_errors);
 #endif /* See strip.py */
 }
+TEST_F(homa_peer, homa_route_alloc__secid)
+{
+	struct homa_route_key key;
+	struct homa_route *route;
+
+	/* First try: IPv4 destination. */
+	homa_route_key_init(&key, &self->hsk, self->server_ip);
+	key.secid = 77;
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_EQ(77, route->flow.u.ip4.flowi4_secid);
+	homa_route_free(&route->rcu_head);
+
+	/* Second try: IPv6 destination. */
+	homa_route_key_init(&key, &self->hsk, ip1111);
+	key.secid = 88;
+	route = homa_route_alloc(&self->hsk, &key);
+	ASSERT_FALSE(IS_ERR(route));
+	EXPECT_EQ(88, route->flow.u.ip6.flowi6_secid);
+	homa_route_free(&route->rcu_head);
+}
 TEST_F(homa_peer, homa_route_alloc__set_saddr_from_socket)
 {
 	struct homa_route_key key;
@@ -322,9 +377,12 @@ TEST_F(homa_peer, homa_route_alloc__set_saddr_from_socket)
 
 	/* First try: use IPv4 address. */
 	self->hsk.sock.sk_family = AF_INET;
-	homa_route_key_init(&key, &self->hsk, ip1111);
+	homa_route_key_init(&key, &self->hsk, self->client_ip);
 	route = homa_route_alloc(&self->hsk, &key);
 	EXPECT_STREQ("2.4.6.8", homa_print_ipv6_addr(&route->key.saddr));
+	EXPECT_EQ(IPPROTO_UDP, route->flow.u.ip4.flowi4_proto);
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip4.fl4_sport));
+	EXPECT_EQ(HOMA_UDP_PORT, ntohs(route->flow.u.ip4.fl4_dport));
 	homa_route_free(&route->rcu_head);
 
 	/* Second try: use IPv4 address. */
@@ -478,6 +536,20 @@ static void free_hook(char *id)
 			           route_ht_params) == 0)
 		homa_route_free(&hook_route->rcu_head);
 	else
+		FAIL("hook_route wasn't in hash table");
+	hook_route = NULL;
+}
+/* Hook function that removes a route from the hash table without freeing
+ * it.
+ */
+static void unlink_hook(char *id)
+{
+	if (strcmp(id, "spin_lock") != 0 || !hook_route)
+		return;
+
+	if (rhashtable_remove_fast(&hook_peertab->route_ht,
+				   &hook_route->ht_linkage,
+				   route_ht_params) != 0)
 		FAIL("hook_route wasn't in hash table");
 	hook_route = NULL;
 }
@@ -682,6 +754,40 @@ TEST_F(homa_peer, homa_route_gc__no_suitable_candidates)
 	EXPECT_STREQ("", unit_log_get());
 }
 
+TEST_F(homa_peer, homa_route_gc__victim_removed_after_selection)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+	struct homa_route *route;
+
+	jiffies = 300;
+	route = homa_route_get(&self->hsk, ip1111);
+	homa_route_release(route);
+
+	jiffies = peertab->idle_jiffies_max + 1000;
+	peertab->num_routes = peertab->gc_threshold;
+
+	/* Remove the route from the table between victim selection
+	 * and removal.
+	 */
+	unit_hook_register(unlink_hook);
+	hook_route = route;
+	hook_peertab = peertab;
+
+	unit_log_clear();
+	homa_route_gc(peertab);
+	EXPECT_STREQ("", unit_log_get());
+	EXPECT_EQ(NULL, hook_route);
+	EXPECT_EQ(1, refcount_read(&route->refs));
+	EXPECT_EQ(1, self->hnet->num_routes);
+	EXPECT_EQ(peertab->gc_threshold, peertab->num_routes);
+	EXPECT_EQ(0, unit_count_routes(&self->homa));
+
+	/* Clean up for the hook's simulated removal. */
+	self->hnet->num_routes = 0;
+	peertab->num_routes = 0;
+	homa_route_release(route);
+}
+
 TEST_F(homa_peer, homa_route_pick_victims__hash_table_wraparound)
 {
 	struct homa_peertab *peertab = self->homa.peertab;
@@ -729,6 +835,9 @@ TEST_F(homa_peer, homa_route_pick_victims__EAGAIN_from_rht_walk)
 
 	EXPECT_EQ(1, homa_route_pick_victims(peertab, victims, 5));
 	EXPECT_EQ(routes[1], victims[0]);
+
+	/* Unused walk results would otherwise be seen by teardown. */
+	mock_rht_walk_results = NULL;
 }
 TEST_F(homa_peer, homa_route_pick_victims__filter_idle_jiffies_min)
 {
@@ -806,6 +915,23 @@ TEST_F(homa_peer, homa_route_pick_victims__filter_idle_jiffies_max)
 	EXPECT_EQ(routes[1], victims[0]);
 	EXPECT_EQ(routes[2], victims[1]);
 	unit_sock_destroy(&hsk2);
+	homa_net_destroy(hnet2);
+}
+TEST_F(homa_peer, homa_route_pick_victims__idle_more_than_2_31_jiffies)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+	struct homa_route *routes[1], *victims[5];
+
+	jiffies = 100;
+	routes[0] = homa_route_get(&self->hsk, ip1111);
+	homa_route_release(routes[0]);
+
+	mock_rht_walk_results = (void **)routes;
+	mock_rht_num_walk_results = 1;
+	jiffies = 100 + (1UL << 31) + 50;
+	memset(victims, 0, sizeof(victims));
+	EXPECT_EQ(1, homa_route_pick_victims(peertab, victims, 5));
+	EXPECT_EQ(routes[0], victims[0]);
 }
 TEST_F(homa_peer, homa_route_pick_victims__duplicate_route)
 {
@@ -898,7 +1024,7 @@ TEST_F(homa_peer, homa_route_prefer_evict)
 	EXPECT_EQ(1, homa_route_prefer_evict(peertab, route1, route2));
 
 	unit_sock_destroy(&hsk2);
-	homa_peer_free_net(hnet2);
+	homa_net_destroy(hnet2);
 }
 
 #ifndef __STRIP__ /* See strip.py */
@@ -1071,6 +1197,21 @@ TEST_F(homa_peer, homa_peer_update_sysctl_deps)
 	homa_peer_update_sysctl_deps(peertab);
 	EXPECT_EQ(10*HZ, peertab->idle_jiffies_min);
 	EXPECT_EQ(100*HZ, peertab->idle_jiffies_max);
+}
+TEST_F(homa_peer, homa_peer_update_sysctl_deps__clamp_values)
+{
+	struct homa_peertab *peertab = self->homa.peertab;
+
+	peertab->gc_threshold = -1;
+	peertab->net_max = -1;
+	peertab->idle_secs_min = -1;
+	peertab->idle_secs_max = INT_MAX;
+	homa_peer_update_sysctl_deps(peertab);
+	EXPECT_EQ(0, peertab->gc_threshold);
+	EXPECT_EQ(0, peertab->net_max);
+	EXPECT_EQ(0, peertab->idle_jiffies_min);
+	EXPECT_EQ(INT_MAX / HZ, peertab->idle_secs_max);
+	EXPECT_EQ(INT_MAX / HZ * HZ, peertab->idle_jiffies_max);
 }
 
 /*--------------------------------------

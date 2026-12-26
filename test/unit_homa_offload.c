@@ -11,32 +11,18 @@
 
 #define cur_offload_core (&per_cpu(homa_offload_core, smp_processor_id()))
 
-static struct sk_buff *test_tcp_gro_receive(struct list_head *gro_list,
-				       struct sk_buff *skb)
-{
-	UNIT_LOG("; ", "test_tcp_gro_receive");
-	return NULL;
-}
-static struct sk_buff *unit_tcp6_gro_receive(struct list_head *gro_list,
-				       struct sk_buff *skb)
-{
-	UNIT_LOG("; ", "unit_tcp6_gro_receive");
-	return NULL;
-}
-
 FIXTURE(homa_offload)
 {
 	struct homa homa;
 	struct homa_net *hnet;
 	struct homa_sock hsk;
+	struct sock sk;
 	struct in6_addr src_ip;
 	struct in6_addr dst_ip;
 	struct homa_data_hdr header;
 	struct sk_buff *skb, *skb2;
 	struct list_head gro_list;
 	struct list_head empty_list;
-	struct net_offload tcp_offloads;
-	struct net_offload tcp6_offloads;
 };
 FIXTURE_SETUP(homa_offload)
 {
@@ -44,6 +30,7 @@ FIXTURE_SETUP(homa_offload)
 	self->hnet = mock_hnet(0, &self->homa);
 	self->homa.unsched_bytes = 10000;
 	mock_sock_init(&self->hsk, self->hnet, 99);
+	memset(&self->sk, 0, sizeof(self->sk));
 	self->src_ip = unit_get_in_addr("196.168.0.1");
 	self->dst_ip = unit_get_in_addr("1.2.3.4");
 	memset(&self->header, 0, sizeof(self->header));
@@ -52,30 +39,27 @@ FIXTURE_SETUP(homa_offload)
 		.type = DATA,
 		.sender_id = cpu_to_be64(1000)
 	};
+	self->header.offset = htonl(2000);
 	self->header.msg_length = htonl(10000);
 	self->header.incoming = htonl(10000);
-	self->header.seg.offset = htonl(2000);
+	self->header.offset = htonl(2000);
 
-	self->skb = mock_skb_alloc(&self->src_ip, &self->dst_ip,
-				   &self->header.common, 1400, 2000);
+	self->skb = unit_gro_skb(&self->src_ip, &self->dst_ip,
+				 &self->header.common, 1400);
 	NAPI_GRO_CB(self->skb)->same_flow = 0;
 	NAPI_GRO_CB(self->skb)->last = self->skb;
 	NAPI_GRO_CB(self->skb)->count = 1;
-	self->header.seg.offset = htonl(4000);
+	self->header.offset = htonl(4000);
 	self->header.common.dport = htons(88);
 	self->header.common.sender_id = cpu_to_be64(1002);
-	self->skb2 = mock_skb_alloc(&self->src_ip, &self->dst_ip,
-				    &self->header.common, 1400, 0);
+	self->skb2 = unit_gro_skb(&self->src_ip, &self->dst_ip,
+				  &self->header.common, 1400);
 	NAPI_GRO_CB(self->skb2)->same_flow = 0;
 	NAPI_GRO_CB(self->skb2)->last = self->skb2;
 	INIT_LIST_HEAD(&self->gro_list);
 	list_add_tail(&self->skb->list, &self->gro_list);
 	list_add_tail(&self->skb2->list, &self->gro_list);
 	INIT_LIST_HEAD(&self->empty_list);
-	self->tcp_offloads.callbacks.gro_receive = test_tcp_gro_receive;
-	inet_offloads[IPPROTO_TCP] = &self->tcp_offloads;
-	self->tcp6_offloads.callbacks.gro_receive = unit_tcp6_gro_receive;
-	inet6_offloads[IPPROTO_TCP] = &self->tcp6_offloads;
 	homa_offload_init();
 
 	unit_log_clear();
@@ -91,79 +75,45 @@ FIXTURE_TEARDOWN(homa_offload)
 
 	list_for_each_entry_safe(skb, next, &self->gro_list, list)
 		kfree_skb(skb);
-	homa_offload_end();
+	homa_net_destroy(self->hnet);
 	homa_destroy(&self->homa);
 	unit_teardown();
 }
 
-TEST_F(homa_offload, homa_offload_init__ipv4_registration_failure)
-{
-	homa_offload_end();
-	unit_log_clear();
-	mock_inet_add_offload_errors = 1;
-	EXPECT_EQ(-EEXIST, homa_offload_init());
-	EXPECT_STREQ("inet_add_offload for protocol 146", unit_log_get());
-}
-TEST_F(homa_offload, homa_offload_init__ipv6_failure_rolls_back_ipv4)
-{
-	homa_offload_end();
-
-	/* First try: IPv4 succeeds, IPv6 fails. */
-	unit_log_clear();
-	mock_inet6_add_offload_errors = 1;
-	EXPECT_EQ(-EEXIST, homa_offload_init());
-	EXPECT_STREQ("inet_add_offload for protocol 146; "
-		     "inet6_add_offload for protocol 146; "
-		     "inet_del_offload for protocol 146", unit_log_get());
-
-	/* Second try: both succeed*/
-	unit_log_clear();
-	EXPECT_EQ(0, homa_offload_init());
-	EXPECT_STREQ("inet_add_offload for protocol 146; "
-		     "inet6_add_offload for protocol 146", unit_log_get());
-}
-
-TEST_F(homa_offload, homa_gso_segment_set_ip_ids)
-{
-	struct sk_buff *skb, *segs;
-	int version;
-
-	mock_ipv6 = false;
-	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip,
-			     &self->header.common, 1400, 2000);
-	version = ip_hdr(skb)->version;
-	EXPECT_EQ(4, version);
-	segs = homa_gso_segment(skb, 0);
-	ASSERT_NE(NULL, segs);
-	ASSERT_NE(NULL, segs->next);
-	EXPECT_EQ(NULL, segs->next->next);
-	EXPECT_EQ(0, ntohs(ip_hdr(segs)->id));
-	EXPECT_EQ(1, ntohs(ip_hdr(segs->next)->id));
-	kfree_skb(skb);
-	kfree_skb(segs->next);
-	kfree_skb(segs);
-}
-TEST_F(homa_offload, homa_gso_segment__skb_segment_failure)
-{
-	struct sk_buff *skb = mock_skb_alloc(&self->src_ip, &self->dst_ip,
-			&self->header.common, 1400, 2000);
-	struct sk_buff *segs;
-
-	mock_skb_segment_errors = 1;
-	segs = homa_gso_segment(skb, 0);
-	EXPECT_TRUE(IS_ERR(segs));
-	EXPECT_EQ(ENOMEM, -PTR_ERR(segs));
-	kfree_skb(skb);
-}
-
 TEST_F(homa_offload, homa_gro_receive__homa_make_header_avl_fails)
 {
-	struct sk_buff *skb = mock_skb_alloc(&self->src_ip, &self->dst_ip,
-			&self->header.common, 1400, 2000);
+	struct sk_buff *skb;
 
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
 	skb->data_len = skb->len - 20;
 	EXPECT_EQ(-EINPROGRESS,
-		  PTR_ERR(homa_gro_receive(&self->empty_list, skb)));
+		  PTR_ERR(homa_gro_receive(&self->sk, &self->empty_list, skb)));
+}
+TEST_F(homa_offload, homa_gro_receive__no_udp_checksum)
+{
+	struct sk_buff *skb;
+	int count;
+
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
+	udp_hdr(skb)->check = 0;
+	count = mock_skb_count();
+	EXPECT_EQ(EINPROGRESS, -PTR_ERR(homa_gro_receive(&self->sk,
+						       &self->empty_list,
+						       skb)));
+	EXPECT_EQ(count - 1, mock_skb_count());
+	EXPECT_EQ(SKB_DROP_REASON_UDP_CSUM, mock_drop_reasons[0]);
+}
+TEST_F(homa_offload, homa_gro_receive__flush_already_set)
+{
+	struct sk_buff *skb;
+
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
+	NAPI_GRO_CB(skb)->flush = 1;
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->empty_list, skb));
+	kfree_skb(skb);
 }
 TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 {
@@ -183,9 +133,9 @@ TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 	h.common.dport = htons(server_port);
 	h.common.type = DATA;
 	h.common.sender_id = cpu_to_be64(client_id);
+	h.offset = htonl(2000);
 	h.msg_length = htonl(10000);
 	h.incoming = htonl(10000);
-	h.seg.offset = htonl(2000);
 
 	srpc = unit_server_rpc(&self->hsk, UNIT_RCVD_ONE_PKT,
 			&client_ip, &server_ip, client_port, server_id, 10000,
@@ -194,9 +144,8 @@ TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 	unit_log_clear();
 
 	/* First attempt: HOMA_GRO_SHORT_BYPASS not enabled. */
-	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip, &h.common, 1400,
-			     2000);
-	result = homa_gro_receive(&self->empty_list, skb);
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &h.common, 1400);
+	result = homa_gro_receive(&self->sk, &self->empty_list, skb);
 	EXPECT_EQ(0, -PTR_ERR(result));
 	EXPECT_EQ(0, homa_metrics_per_cpu()->gro_data_bypasses);
 
@@ -205,9 +154,8 @@ TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 	 */
 	self->homa.gro_policy |= HOMA_GRO_SHORT_BYPASS;
 	cur_offload_core->last_gro = 400;
-	skb2 = mock_skb_alloc(&self->src_ip, &self->dst_ip, &h.common, 1400,
-			      2000);
-	result = homa_gro_receive(&self->empty_list, skb2);
+	skb2 = unit_gro_skb(&self->src_ip, &self->dst_ip, &h.common, 1400);
+	result = homa_gro_receive(&self->sk, &self->empty_list, skb2);
 	EXPECT_EQ(0, -PTR_ERR(result));
 	EXPECT_EQ(0, homa_metrics_per_cpu()->gro_data_bypasses);
 
@@ -215,17 +163,15 @@ TEST_F(homa_offload, homa_gro_receive__HOMA_GRO_SHORT_BYPASS)
 	h.msg_length = htonl(1400);
 	h.incoming = htonl(1400);
 	cur_offload_core->last_gro = 400;
-	skb3 = mock_skb_alloc(&self->src_ip, &self->dst_ip, &h.common, 1400,
-			      4000);
-	result = homa_gro_receive(&self->empty_list, skb3);
+	skb3 = unit_gro_skb(&self->src_ip, &self->dst_ip, &h.common, 1400);
+	result = homa_gro_receive(&self->sk, &self->empty_list, skb3);
 	EXPECT_EQ(EINPROGRESS, -PTR_ERR(result));
 	EXPECT_EQ(1, homa_metrics_per_cpu()->gro_data_bypasses);
 
-	/* Third attempt: no bypass because core busy. */
+	/* Fourth attempt: no bypass because core busy. */
 	cur_offload_core->last_gro = 600;
-	skb4 = mock_skb_alloc(&self->src_ip, &self->dst_ip, &h.common, 1400,
-			      4000);
-	result = homa_gro_receive(&self->empty_list, skb3);
+	skb4 = unit_gro_skb(&self->src_ip, &self->dst_ip, &h.common, 1400);
+	result = homa_gro_receive(&self->sk, &self->empty_list, skb3);
 	EXPECT_EQ(0, -PTR_ERR(result));
 	EXPECT_EQ(1, homa_metrics_per_cpu()->gro_data_bypasses);
 
@@ -263,8 +209,8 @@ TEST_F(homa_offload, homa_gro_receive__fast_grant_optimization)
 
 	/* First attempt: HOMA_GRO_FAST_GRANTS not enabled. */
 	self->homa.gro_policy = 0;
-	skb = mock_skb_alloc(&client_ip, &server_ip, &h.common, 0, 0);
-	result = homa_gro_receive(&self->empty_list, skb);
+	skb = unit_gro_skb(&client_ip, &server_ip, &h.common, 0);
+	result = homa_gro_receive(&self->sk, &self->empty_list, skb);
 	EXPECT_EQ(0, -PTR_ERR(result));
 	EXPECT_EQ(0, homa_metrics_per_cpu()->gro_grant_bypasses);
 	EXPECT_STREQ("homa_gro_receive", unit_log_get());
@@ -272,16 +218,16 @@ TEST_F(homa_offload, homa_gro_receive__fast_grant_optimization)
 	/* Second attempt: HOMA_FAST_GRANTS is enabled. */
 	self->homa.gro_policy = HOMA_GRO_FAST_GRANTS;
 	cur_offload_core->last_gro = 400;
-	skb2 = mock_skb_alloc(&client_ip, &server_ip, &h.common, 0, 0);
-	result = homa_gro_receive(&self->empty_list, skb2);
+	skb2 = unit_gro_skb(&client_ip, &server_ip, &h.common, 0);
+	result = homa_gro_receive(&self->sk, &self->empty_list, skb2);
 	EXPECT_EQ(EINPROGRESS, -PTR_ERR(result));
 	EXPECT_EQ(1, homa_metrics_per_cpu()->gro_grant_bypasses);
 	EXPECT_SUBSTR("xmit DATA 1400@11200", unit_log_get());
 
 	/* Third attempt: core is too busy for fast grants. */
 	cur_offload_core->last_gro = 600;
-	skb3 = mock_skb_alloc(&client_ip, &server_ip, &h.common, 0, 0);
-	result = homa_gro_receive(&self->empty_list, skb3);
+	skb3 = unit_gro_skb(&client_ip, &server_ip, &h.common, 0);
+	result = homa_gro_receive(&self->sk, &self->empty_list, skb3);
 	EXPECT_EQ(0, -PTR_ERR(result));
 	EXPECT_EQ(1, homa_metrics_per_cpu()->gro_grant_bypasses);
 	kfree_skb(skb);
@@ -292,11 +238,11 @@ TEST_F(homa_offload, homa_gro_receive__no_held_skbs)
 	struct sk_buff *skb;
 	int same_flow;
 
-	self->header.seg.offset = htonl(6000);
-	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip, &self->header.common,
-			     1400, 0);
+	self->header.offset = htonl(6000);
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
 	NAPI_GRO_CB(skb)->same_flow = 0;
-	EXPECT_EQ(NULL, homa_gro_receive(&self->empty_list, skb));
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->empty_list, skb));
 	same_flow = NAPI_GRO_CB(skb)->same_flow;
 	EXPECT_EQ(0, same_flow);
 	kfree_skb(skb);
@@ -306,19 +252,19 @@ TEST_F(homa_offload, homa_gro_receive__add_to_frag_list)
 	struct sk_buff *skb;
 	int same_flow;
 
-	self->header.seg.offset = htonl(6000);
-	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip, &self->header.common,
-			     1400, 0);
+	self->header.offset = htonl(6000);
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
 	NAPI_GRO_CB(skb)->same_flow = 0;
-	EXPECT_EQ(NULL, homa_gro_receive(&self->gro_list, skb));
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->gro_list, skb));
 	same_flow = NAPI_GRO_CB(skb)->same_flow;
 	EXPECT_EQ(1, same_flow);
 
-	self->header.seg.offset = htonl(7400);
-	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip, &self->header.common,
-			     1400, 0);
+	self->header.offset = htonl(7400);
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
 	NAPI_GRO_CB(skb)->same_flow = 0;
-	EXPECT_EQ(NULL, homa_gro_receive(&self->gro_list, skb));
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->gro_list, skb));
 	same_flow = NAPI_GRO_CB(skb)->same_flow;
 	EXPECT_EQ(1, same_flow);
 	unit_log_clear();
@@ -332,17 +278,17 @@ TEST_F(homa_offload, homa_gro_receive__set_softirq_cpu)
 	mock_set_core(5);
 
 	/* First call: HOMA_GRO_SAME_CORE not set. */
-	skb = mock_skb_alloc(&self->src_ip, &self->dst_ip, &self->header.common,
-			     1400, 0);
+	skb = unit_gro_skb(&self->src_ip, &self->dst_ip, &self->header.common,
+			   1400);
 	NAPI_GRO_CB(skb)->same_flow = 0;
 	skb->hash = 0;
 	self->homa.gro_policy &= ~HOMA_GRO_SAME_CORE;
-	EXPECT_EQ(NULL, homa_gro_receive(&self->empty_list, skb));
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->empty_list, skb));
 	EXPECT_EQ(0, skb->hash);
 
 	/* Second call: HOMA_GRO_SAME_CORE set. */
 	self->homa.gro_policy |= HOMA_GRO_SAME_CORE;
-	EXPECT_EQ(NULL, homa_gro_receive(&self->empty_list, skb));
+	EXPECT_EQ(NULL, homa_gro_receive(&self->sk, &self->empty_list, skb));
 	EXPECT_EQ(rps_cpu_mask + 6, skb->hash);
 	kfree_skb(skb);
 }
@@ -358,7 +304,7 @@ TEST_F(homa_offload, homa_gro_gen2__check_last_gro)
 	per_cpu(homa_offload_core, 0).last_gro = 950;
 	per_cpu(homa_offload_core, 1).last_gro = 0;
 
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(1, self->skb->hash - 32);
 }
 TEST_F(homa_offload, homa_gro_gen2__check_softirq_pending)
@@ -368,7 +314,7 @@ TEST_F(homa_offload, homa_gro_gen2__check_softirq_pending)
 	self->homa.busy_cycles = 100;
 	mock_set_core(1);
 	mock_softirq_pending_mask = 0xb;
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(2, self->skb->hash - 32);
 }
 TEST_F(homa_offload, homa_gro_gen2__all_cores_busy)
@@ -380,16 +326,16 @@ TEST_F(homa_offload, homa_gro_gen2__all_cores_busy)
 	mock_softirq_pending_mask = 0xc3;
 	per_cpu(homa_offload_core, 5).softirq_offset = 2;
 
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(0, self->skb->hash - 32);
 	EXPECT_EQ(3, per_cpu(homa_offload_core, 5).softirq_offset);
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(1, self->skb->hash - 32);
 	EXPECT_EQ(4, per_cpu(homa_offload_core, 5).softirq_offset);
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(6, self->skb->hash - 32);
 	EXPECT_EQ(1, per_cpu(homa_offload_core, 5).softirq_offset);
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(7, self->skb->hash - 32);
 	EXPECT_EQ(2, per_cpu(homa_offload_core, 5).softirq_offset);
 }
@@ -411,7 +357,7 @@ TEST_F(homa_offload, homa_gro_gen3__basics)
 	mock_clock = 5000;
 	self->homa.busy_cycles = 1000;
 
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(7, self->skb->hash - 32);
 	EXPECT_EQ(0, offload3->last_active);
 	EXPECT_EQ(5000, offload7->last_active);
@@ -429,7 +375,7 @@ TEST_F(homa_offload, homa_gro_gen3__stop_on_negative_core_id)
 	mock_clock = 5000;
 	self->homa.busy_cycles = 1000;
 
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(3, self->skb->hash - 32);
 	EXPECT_EQ(5000, per_cpu(homa_offload_core, 3).last_active);
 }
@@ -447,11 +393,18 @@ TEST_F(homa_offload, homa_gro_gen3__all_cores_busy_so_pick_first)
 	mock_clock = 5000;
 	self->homa.busy_cycles = 1000;
 
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(3, self->skb->hash - 32);
 	EXPECT_EQ(5000, per_cpu(homa_offload_core, 3).last_active);
 }
 
+
+TEST_F(homa_offload, homa_gro_complete__clear_gso_size)
+{
+	skb_shinfo(self->skb)->gso_size = 1441;
+	EXPECT_EQ(0, homa_gro_complete(&self->sk, self->skb, 0));
+	EXPECT_EQ(0, skb_shinfo(self->skb)->gso_size);
+}
 TEST_F(homa_offload, homa_gro_complete__GRO_IDLE)
 {
 	self->homa.gro_policy = HOMA_GRO_IDLE;
@@ -462,15 +415,15 @@ TEST_F(homa_offload, homa_gro_complete__GRO_IDLE)
 	per_cpu(homa_offload_core, 2).last_active = 10;
 
 	mock_set_core(5);
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(1, self->skb->hash - 32);
 
 	per_cpu(homa_offload_core, 6).last_active = 5;
 	mock_set_core(5);
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(6, self->skb->hash - 32);
 
 	mock_set_core(6);
-	homa_gro_complete(self->skb, 0);
+	homa_gro_complete(&self->sk, self->skb, 0);
 	EXPECT_EQ(2, self->skb->hash - 32);
 }
