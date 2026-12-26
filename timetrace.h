@@ -15,6 +15,66 @@ u64 mock_get_cycles(void);
 // Used only in debugging.
 #define ENABLE_TIME_TRACE 1
 
+/* The following definitions allow properly instrumented Linux kernels
+ * to generate timetrace entries and perform other functions related to
+ * debugging and performance analysis. The lines below should be
+ * duplicated verbatim in the kernel version of timetrace.h.
+ */
+
+#ifndef HOMA_TT_KERNEL
+#define HOMA_TT_KERNEL
+
+struct sk_buff;
+struct tt_buffer;
+
+/**
+ * struct homa_pkt_info - Contains information extracted from a Homa
+ * packet by tt_parse_homa_pkt.
+ */
+struct homa_pkt_info {
+	/** @sender_id: sender_id field from the Homa packet header. */
+	u64 sender_id;
+
+	/** @offset: For grant and data packets, offset within the message. */
+	int offset;
+
+	/** @msg_length: For data packets, contains the msg_length field. */
+	int msg_length;
+
+	/** @type: Type of the packet. */
+	int type;
+};
+
+extern s64       tt_debug_int64[100];
+extern void      *tt_debug_ptr[100];
+extern struct tt_buffer *
+		  tt_linux_buffers[NR_CPUS];
+extern void       (*tt_linux_dbg1)(char *msg, ...);
+extern void       (*tt_linux_dbg2)(char *msg, ...);
+extern void       (*tt_linux_dbg3)(char *msg, ...);
+extern void       (*tt_linux_freeze)(void);
+extern atomic_t   *tt_linux_freeze_count;
+extern atomic_t   tt_linux_freeze_no_homa;
+extern int        *tt_linux_homa_temp;
+extern void       (*tt_linux_inc_metrics)(int metric, __u64 count);
+extern bool       (*tt_linux_parse_homa_pkt)(struct sk_buff *skb,
+					     struct homa_pkt_info *info);
+extern void       (*tt_linux_printk)(void);
+extern void       (*tt_linux_record)(struct tt_buffer *buffer, __u64 timestamp,
+				     const char *format, __u32 arg0, __u32 arg1,
+				     __u32 arg2, __u32 arg3);
+extern int        tt_linux_homa_temp_default[];
+
+void       ltt_record_nop(struct tt_buffer *buffer, u64 timestamp,
+				 const char *format, u32 arg0, u32 arg1,
+				 u32 arg2, u32 arg3);
+void       tt_inc_metric(int metric, u64 count);
+void       tt_linux_nop(void);
+bool       tt_linux_parse_homa_pkt_nop(struct sk_buff *skb,
+				       struct homa_pkt_info *info);
+void       tt_linux_skip_metrics(int metric, u64 count);
+#endif /* HOMA_TT_KERNEL */
+
 /* Timetrace implements a circular buffer of entries, each of which
  * consists of a fine-grain timestamp, a short descriptive string, and
  * a few additional values. It's typically used to record times at
@@ -145,12 +205,6 @@ extern atomic_t  tt_freeze_count;
 extern atomic_t  tt_frozen;
 extern int       tt_pf_storage;
 extern bool      tt_test_no_khz;
-
-/* Debugging variables exposed by the version of timetrace built into
- * the kernel.
- */
-extern s64       tt_debug_int64[100];
-extern void      *tt_debug_ptr[100];
 
 /**
  * tt_get_cycles(): return the current value of the fine-grain CPU cycle

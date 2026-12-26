@@ -16,13 +16,6 @@
 //#define TT_KERNEL 1
 #endif /* __UNIT_TEST__ */
 
-void       ltt_record_nop(struct tt_buffer *buffer, u64 timestamp,
-				 const char *format, u32 arg0, u32 arg1,
-				 u32 arg2, u32 arg3);
-void       tt_inc_metric(int metric, u64 count);
-void       tt_linux_nop(void);
-void       tt_linux_skip_metrics(int metric, u64 count);
-
 /* Separate buffers for each core: this eliminates the need for
  * synchronization in tt_record, which improves performance significantly.
  * NR_CPUS is an overestimate of the actual number of cores; we use it
