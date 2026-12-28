@@ -8,8 +8,9 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
   Protocol](https://www.usenix.org/system/files/atc21-ousterhout.pdf),
   which appeared in the USENIX Annual Technical Conference in July, 2021.
 
-- A synopsis of the protocol implemented by this module is available in
-  [protocol.md](https://github.com/PlatformLab/HomaModule/blob/main/protocol.md).
+- The protocol implemented by this module is specified in the Internet-Draft
+  [Homa: An RPC Transport Protocol for
+  Datacenters](https://datatracker.ietf.org/doc/draft-ousterhout-tsvwg-homa/).
 
 - As of August 2020, Homa has complete functionality for running real applications,
   and its tail latency is more than 10x better than TCP for all workloads I have
@@ -96,6 +97,17 @@ This repo contains an implementation of the Homa transport protocol as a Linux k
      sysctl mechanism. For details, see the man page `homa.7`.
 
 ## Significant changes
+- December 2026: Homa packets are now carried in UDP datagrams instead of
+  using IP protocol 146 on the wire, applications still open Homa sockets
+  with IPPROTO_HOMA. TCP hijacking has been removed. Peers must run the
+  same version of Homa.
+- December 2026: CP_NODES environment variable can now be used to specify
+  arbitrary node names for cp_node, cperf, and cp_bench.
+- December 2026: sendmsg API change: msg_controllen must now be
+  sizeof(struct homa_sendmsg_args) (it used to be 0). sendmsg no longer
+  overwrites the id field; instead, it stores the id of a new RPC at the
+  address given by the id_out field. To preserve the old behavior, make
+  the id_out field point to the id field. See man/sendmsg.2 for details.
 - November 2026: Backed out the protocol change immediately below
   (addition of START_MSG, etc.)
 - September 2026: Protocol change in granting mechanism. Messages that

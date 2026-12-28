@@ -35,7 +35,8 @@ struct homa_rpc *homa_rpc_alloc_client(struct homa_sock *hsk,
 
 	crpc = kzalloc(sizeof(*crpc), GFP_KERNEL_ACCOUNT);
 	if (unlikely(!crpc)) {
-		homa_sock_set_msg(hsk, "couldn't allocate memory for client RPC");
+		homa_sock_set_msg(hsk,
+				  "couldn't allocate memory for client RPC");
 		return ERR_PTR(-ENOMEM);
 	}
 
@@ -116,7 +117,6 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 	u64 id = homa_local_id(h->common.sender_id);
 	struct homa_rpc_bucket *bucket;
 	struct homa_rpc *srpc = NULL;
-	struct mem_cgroup *memcg;
 	int err;
 
 	if (!homa_pool_exists(hsk->buffer_pool))
@@ -139,19 +139,7 @@ struct homa_rpc *homa_rpc_alloc_server(struct homa_sock *hsk,
 	}
 
 	/* Initialize fields that don't require hsk->main_lock. */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
-	memcg = hsk->sock.sk_memcg;
-#else
-	memcg = mem_cgroup_from_sk(&hsk->sock);
-#endif
-	if (memcg) {
-		struct mem_cgroup *old = set_active_memcg(memcg);
-
-		srpc = kzalloc(sizeof(*srpc), GFP_ATOMIC | __GFP_ACCOUNT);
-		set_active_memcg(old);
-	} else {
-		srpc = kzalloc(sizeof(*srpc), GFP_ATOMIC);
-	}
+	srpc = homa_sock_kzalloc(hsk, sizeof(*srpc));
 	if (!srpc) {
 		err = -ENOMEM;
 		goto error;
@@ -263,7 +251,9 @@ void homa_rpc_ack(struct homa_sock *hsk, struct homa_rpc *rpc,
 		if (rpc2) {
 			tt_record1("homa_rpc_acked freeing id %d", rpc2->id);
 			homa_rpc_end(rpc2);
-			homa_rpc_unlock(rpc2); /* Locked by homa_rpc_find_server. */
+
+			/* Locked by homa_rpc_find_server. */
+			homa_rpc_unlock(rpc2);
 		}
 		if (hsk2 != hsk)
 			sock_put(&hsk2->sock);
@@ -375,22 +365,25 @@ void homa_rpc_abort(struct homa_rpc *rpc, int error)
 
 /**
  * homa_abort_rpcs() - Abort all RPCs to/from a particular peer.
- * @homa:    Overall data about the Homa protocol implementation.
+ * @hnet:    Network namespace; only RPCs in this namespace are aborted.
  * @addr:    Address (network order) of the destination whose RPCs are
  *           to be aborted.
  * @port:    If nonzero, then RPCs will only be aborted if they were
  *	     targeted at this server port.
  * @error:   Negative errno value indicating the reason for the abort.
  */
-void homa_abort_rpcs(struct homa *homa, const struct in6_addr *addr,
+void homa_abort_rpcs(struct homa_net *hnet, const struct in6_addr *addr,
 		     int port, int error)
 {
 	struct homa_socktab_scan scan;
 	struct homa_sock *hsk;
 	struct homa_rpc *rpc;
 
-	for (hsk = homa_socktab_start_scan(homa->socktab, &scan); hsk;
+	for (hsk = homa_socktab_start_scan(hnet->homa->socktab, &scan); hsk;
 	     hsk = homa_socktab_next(&scan)) {
+		if (hsk->hnet != hnet)
+			continue;
+
 		/* Skip the (expensive) lock acquisition if there's no
 		 * work to do.
 		 */
@@ -609,7 +602,7 @@ release:
 		if (rpc->msgout.frags != &rpc->msgout.frag)
 			kvfree(rpc->msgout.frags);
 		tt_record2("homa_rpc_reap finished reaping id %d, port %d",
-				rpc->id, rpc->hsk->port);
+			   rpc->id, rpc->hsk->port);
 #ifndef __STRIP__ /* See strip.py */
 		tx_left = rpc->msgout.length - rpc->msgout.next_xmit_offset;
 		if (homa_is_client(rpc->id)) {
@@ -625,7 +618,7 @@ release:
 			INC_METRIC(server_request_bytes_done,
 				   rpc->msgin.bytes_remaining);
 			INC_METRIC(server_requests_done,
-					rpc->msgin.bytes_remaining != 0);
+				   rpc->msgin.bytes_remaining != 0);
 			if (tx_left > 0) {
 				INC_METRIC(server_response_bytes_done, tx_left);
 				INC_METRIC(server_responses_done, 1);
@@ -755,7 +748,7 @@ struct homa_rpc *homa_rpc_find_from_skb(struct sk_buff *skb, bool incoming)
 	u64 id;
 
 	/* Find the appropriate socket.*/
-	h = (struct homa_common_hdr *)skb_transport_header(skb);
+	h = homa_header(skb);
 	id = be64_to_cpu(h->sender_id);
 	if (incoming) {
 		port = ntohs(h->dport);
@@ -812,8 +805,11 @@ void homa_rpc_get_info(struct homa_rpc *rpc, struct homa_rpc_info *info)
 		info->peer.in6.sin6_addr = rpc->route->peer->addr;
 		info->peer.in6.sin6_port = htons(rpc->dport);
 	} else {
+		struct in6_addr *a;
+
 		info->peer.in6.sin6_family = AF_INET;
-		info->peer.in4.sin_addr.s_addr = ipv6_to_ipv4(rpc->route->peer->addr);
+		a = &rpc->route->peer->addr;
+		info->peer.in4.sin_addr.s_addr = ipv6_to_ipv4(*a);
 		info->peer.in4.sin_port = htons(rpc->dport);
 	}
 	info->completion_cookie = rpc->completion_cookie;

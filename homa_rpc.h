@@ -30,7 +30,7 @@ struct homa_message_out {
 	/**
 	 * @frags: Array of fragments that hold the tx message in a ready-
 	 * to-transmit form, consisting of segments, each with a
-	 * homa_seg_hdr followed by the data for that segment. These
+	 * homa_data_hdr followed by the data for that segment. These
 	 * fragments will be incorporated into skb's to transmit the message.
 	 * If this doesn't point to @frag below then it is dynamically
 	 * allocated and must be freed with kvfree.  Immutable once allocated.
@@ -100,8 +100,8 @@ struct homa_message_out {
 
 	/**
 	 * @next_xmit_offset: All bytes in the message, up to but not
-	 * including this one, have been passed to ip_queue_xmit or
-	 * ip6_xmit at least once.
+	 * including this one, have been passed to homa_udp_xmit at least
+	 * once.
 	 */
 	int next_xmit_offset;
 
@@ -223,7 +223,7 @@ struct homa_message_in {
 	/**
 	 * @active_ix: Index of slot in @grant->active_rpcs that refers
 	 * to this RPC, or -1 if none. Managed by homa_grant.c; must hold
-	 * grant lock to modify.
+	 * grant lock and RPC lock to modify.
 	 */
 	int active_ix;
 
@@ -533,7 +533,7 @@ struct homa_rpc {
 	u64 start_time;
 };
 
-void     homa_abort_rpcs(struct homa *homa, const struct in6_addr *addr,
+void     homa_abort_rpcs(struct homa_net *hnet, const struct in6_addr *addr,
 			 int port, int error);
 void     homa_abort_sock_rpcs(struct homa_sock *hsk, int error);
 void     homa_rpc_abort(struct homa_rpc *crpc, int error);
@@ -688,7 +688,7 @@ static inline bool homa_is_client(u64 id)
  * its incoming message is ready for attention by an application thread
  * (e.g., packets are ready to copy to user space).
  * @rpc: RPC to check.
- * Return: See above
+ * Return: See above.
  */
 static inline bool homa_rpc_needs_attention(struct homa_rpc *rpc)
 {
@@ -698,7 +698,8 @@ static inline bool homa_rpc_needs_attention(struct homa_rpc *rpc)
 /**
  * homa_rpc_msgout_complete() - Return true if the outgoing message for
  * an RPC has been fully initialized, false otherwise.
- * @rpc:     RPC to check
+ * @rpc:     RPC to check.
+ * Return:   See above.
  */
 static inline bool homa_rpc_msgout_complete(struct homa_rpc *rpc)
 {

@@ -8,6 +8,7 @@
 #include "homa_peer.h"
 #include "homa_rpc.h"
 #include "homa_tx_pool.h"
+#include "homa_udp_tunnel.h"
 
 #ifndef __STRIP__ /* See strip.py */
 #include "homa_grant.h"
@@ -23,6 +24,9 @@
 int homa_init(struct homa *homa)
 {
 	int err;
+#ifdef __STRIP__ /* See strip.py */
+	u64 usecs;
+#endif /* See strip.py */
 
 	IF_NO_STRIP(int i);
 
@@ -30,9 +34,9 @@ int homa_init(struct homa *homa)
 
 	atomic64_set(&homa->next_outgoing_id, 2);
 	homa->link_mbps = 25000;
+#ifndef __STRIP__ /* See strip.py */
 	spin_lock_init(&homa->tx_lock);
 	INIT_LIST_HEAD(&homa->tx_inactive_rpcs);
-#ifndef __STRIP__ /* See strip.py */
 	INIT_WORK(&homa->tx_activate_work, homa_tx_activate_worker);
 	homa->qshared = homa_qdisc_shared_alloc();
 	if (IS_ERR(homa->qshared)) {
@@ -83,9 +87,9 @@ int homa_init(struct homa *homa)
 	 * this variable.
 	 */
 	homa->cutoff_version = 0;
-#else
+#else /* __UNIT_TEST__ */
 	homa->cutoff_version = 1;
-#endif
+#endif /* __UNIT_TEST__ */
 #endif /* See strip.py */
 	homa->resend_ticks = 5;
 	homa->resend_interval = 5;
@@ -95,8 +99,8 @@ int homa_init(struct homa *homa)
 #ifndef __STRIP__ /* See strip.py */
 	homa->verbose = 0;
 #endif /* See strip.py */
-	homa->max_gso_size = 1000;
-	homa->max_active_sched_tx = 20;
+	homa->max_gso_size = 1000000;
+	IF_NO_STRIP(homa->max_active_sched_tx = 20);
 	homa->wmem_max = 100000000;
 #ifndef __STRIP__ /* See strip.py */
 	homa->max_gro_skbs = 20;
@@ -106,7 +110,8 @@ int homa_init(struct homa *homa)
 #endif /* See strip.py */
 	homa->bpage_lease_usecs = 10000;
 #ifdef __STRIP__ /* See strip.py */
-	homa->bpage_lease_cycles = homa_usecs_to_cycles(homa->bpage_lease_usecs);
+	usecs = homa->bpage_lease_usecs;
+	homa->bpage_lease_cycles = homa_usecs_to_cycles(usecs);
 #endif /* See strip.py */
 #ifndef __STRIP__ /* See strip.py */
 	homa_incoming_sysctl_changed(homa);
@@ -159,14 +164,15 @@ void homa_destroy(struct homa *homa)
  * homa_net_init() - Initialize a new struct homa_net.
  * @hnet:    Struct to initialize.
  * @homa:    The main Homa data structure to use for the net.
+ * @net:     The network namespace that @hnet belongs to.
  * Return:  0 on success, otherwise a negative errno.
  */
-int homa_net_init(struct homa_net *hnet, struct homa *homa)
+int homa_net_init(struct homa_net *hnet, struct homa *homa, struct net *net)
 {
 	memset(hnet, 0, sizeof(*hnet));
 	hnet->homa = homa;
 	hnet->prev_default_port = HOMA_MIN_DEFAULT_PORT - 1;
-	return 0;
+	return homa_udp_init(hnet, net);
 }
 
 /**
@@ -177,6 +183,7 @@ int homa_net_init(struct homa_net *hnet, struct homa *homa)
 void homa_net_destroy(struct homa_net *hnet)
 {
 	homa_socktab_destroy(hnet->homa->socktab, hnet);
+	homa_udp_destroy(hnet);
 	homa_peer_free_net(hnet);
 }
 
@@ -218,7 +225,13 @@ void homa_prios_changed(struct homa *homa)
 			break;
 		}
 	}
-	homa->cutoff_version++;
+	/* cutoff_version travels in a 16-bit field, so keep it in that
+	 * range; skip 0, which is the version of a peer that has never
+	 * received our cutoffs.
+	 */
+	homa->cutoff_version = (homa->cutoff_version + 1) & 0xffff;
+	if (homa->cutoff_version == 0)
+		homa->cutoff_version = 1;
 }
 #endif /* See strip.py */
 
@@ -262,5 +275,3 @@ int next_int_from_string(char **p, int *value)
 		return 0;
 	}
 }
-
-

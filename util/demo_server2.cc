@@ -136,7 +136,7 @@ void homa_server(int fd, char *buf_region, int thread_id)
 		resp_hdr.msg_iov = vecs;
 		resp_hdr.msg_iovlen = num_vecs;
 		resp_hdr.msg_control = &resp_args;
-		resp_hdr.msg_controllen = 0;   /* See Homa man page. */
+		resp_hdr.msg_controllen = sizeof(resp_args);
 		resp_hdr.msg_flags = 0;
 
 		/* Send the response. */

@@ -2,6 +2,20 @@ This file contains various notes and lessons learned concerning performance
 of the Homa Linux kernel module.  The notes are in reverse chronological
 order.
 
+73. (December 2026) Performance on CloudLab clusters (before switching to
+    UDP encapsulation). For cp_node, let it run a while and take the best
+    observed numbers. For cp_bench, run 3 times, take best measurements.
+    xl170* numbers are without priorities.
+                                                xl170      xl170*    c6620
+cp_node:
+     latency (P50 for short messages)            15.0       14.5       27.0
+     throughput (-workload 500000 --one-way)     17.6       18.3       34.0
+cp_bench -B homa -w w4 -n 6
+     avg slowdown                                 6.0       10.6        3.41
+     min short message latency                   18         19         22
+     P50 short message latency                   61        133         52
+     P99 short message latency                  202        325         94
+
 72. (December 2026) Implemented new max_active_sched_tx sysctl parameter
 to limit the number of outgoing scheduled messages under transmission at
 once, in order to limit the number of grants that can be received at once.

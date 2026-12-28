@@ -15,7 +15,9 @@
  * private bpage out of which that core allocates space for the partial
  * (final) bpages of messages. Note: we get exclusive access to the struct
  * for the current core by disabling BH (e.g., by acquiring a lock), which
- * prevents the thread from migrating to a different core.
+ * prevents the thread from migrating to a different core. Other cores
+ * may read the fields without synchronization so the owning core must use
+ * WRITE_ONCE to modify them.
  */
 struct homa_pool_core {
 	/**
@@ -156,7 +158,7 @@ static inline void homa_pool_lock(struct homa_pool *pool)
 
 /**
  * homa_pool_unlock() - Release the lock for a buffer pool.
- * @hsk:   Buffer pool to unlock.
+ * @pool:   Buffer pool to unlock.
  */
 static inline void homa_pool_unlock(struct homa_pool *pool)
 	__releases(pool->lock)
@@ -215,7 +217,7 @@ static inline bool homa_pool_exists(struct homa_pool *pool)
 	 * it ensures that if the pool exists we'll see all of the initialized
 	 * values related to the pool.
 	 */
-	return smp_load_acquire(&pool->region) != NULL;
+	return smp_load_acquire(&pool->region);
 }
 
 /**

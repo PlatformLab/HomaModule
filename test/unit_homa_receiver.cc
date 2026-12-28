@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 #include "homa_receiver.h"
 
@@ -59,6 +60,19 @@ public:
 	void clear() { control.num_bpages = 0; msg_length = -1; }
 };
 
+/* A copy would share bpages (and hdr pointers) with the original. */
+static_assert(!std::is_copy_constructible<homa::receiver>::value,
+	      "homa::receiver must not be copyable");
+static_assert(!std::is_copy_assignable<homa::receiver>::value,
+	      "homa::receiver must not be copy-assignable");
+static_assert(!std::is_move_constructible<homa::receiver>::value,
+	      "homa::receiver must not be movable");
+
+/* receive returns -1 on errors, so its type must be signed. */
+static_assert(std::is_same<decltype(std::declval<homa::receiver &>()
+				    .receive(0, 0)), ssize_t>::value,
+	      "homa::receiver::receive must return ssize_t");
+
 int main()
 {
 	std::vector<char> region(3 * HOMA_BPAGE_SIZE, 'A');
@@ -96,6 +110,11 @@ int main()
 	assert(release_calls == 1 && r.pages() == 0 && r.length() == -1);
 	assert(r.receive(MSG_DONTWAIT, 0) == 100);
 	assert(queued_messages == 0 && r.id() == 101);
+	errno = 0;
+	assert(r.receive(MSG_DONTWAIT, 0) < 0 && errno == EAGAIN);
+	assert(r.pages() == 0 && r.length() < 0);
+	queued_messages = 1;
+	assert(r.receive(MSG_DONTWAIT, 0) == 100);
 	release_error = EINVAL;
 	r.release();
 	assert(r.pages() == 0 && r.length() == -1);
@@ -107,7 +126,7 @@ int main()
 		test_receiver scoped(-1, region.data());
 		scoped.message(100);
 	}
-	assert(queued_messages == 1 && receive_calls == 1);
+	assert(queued_messages == 1 && receive_calls == 3);
 
 	r.clear();
 	r.copy_out(clipped, 0, 1);

@@ -39,7 +39,7 @@ int homa_tx_pool_init(struct homa *homa)
 	for_each_node(nid) {
 		struct homa_tx_pool *pool;
 
-		pool = kzalloc(sizeof(struct homa_tx_pool), GFP_KERNEL);
+		pool = kzalloc(sizeof(*pool), GFP_KERNEL);
 		if (!pool)
 			goto error;
 		spin_lock_init(&pool->mutex);
@@ -70,6 +70,7 @@ error:
  * that will be used by default for allocating memory on that core. This may
  * be different from core's NUMA node if core's NUMA node is memoryless.
  * @core:   Core whose memory NUMA node is needed.
+ * Return:  See above.
  */
 #ifndef __UNIT_TEST__
 int homa_tx_pool_mem_nid(int core)
@@ -95,7 +96,8 @@ int homa_tx_pool_mem_nid(int core)
 	return first_node(node_states[N_MEMORY]);
 }
 #else /* __UNIT_TEST__ */
-int homa_tx_pool_mem_nid(int core) {
+int homa_tx_pool_mem_nid(int core)
+{
 	return cpu_to_node(core);
 }
 #endif /* __UNIT_TEST__ */
@@ -238,7 +240,7 @@ error:
  * __homa_tx_pool_alloc_frag() - Allocate space for a single fragment.
  * Caller must have disabled interrupts.
  * @tx_core:   Core-specific information to use for the allocation.
- * @tx_pool:   NUMA-specific page pool to use for allocation, if needed.
+ * @pool:     NUMA-specific page pool to use for allocation, if needed.
  * @length:    Desired length: actual length of fragment may be less
  *             than this.
  * @frag:      Store information about the allocated fragment here. Its
@@ -297,7 +299,7 @@ int __homa_tx_pool_alloc_frag(struct homa_tx_pool_core *tx_core,
  * given core. Any existing page is released.
  * @tx_core:    Core-specific info; the page will be allocated using the pool
  *              for this core.
- * @tx_pool:    NUMA-specific page pool to use for allocation, if needed.
+ * @pool:      NUMA-specific page pool to use for allocation, if needed.
  * @length:     The length of the allocated page (if any) will be stored here.
  * Return:      The allocated page (with reference count 1) or NULL if
  *              no page could be allocated.

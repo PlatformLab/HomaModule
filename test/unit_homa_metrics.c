@@ -38,6 +38,19 @@ TEST_F(homa_metrics, homa_metric_append)
 		     "value with long name                              8 Value 16, value 2 00000044\n",
 		     homa_mout.output);
 }
+TEST_F(homa_metrics, homa_metric_append__truncation)
+{
+	char name[51], desc[151];
+
+	memset(name, 'n', sizeof(name) - 1);
+	name[sizeof(name) - 1] = 0;
+	memset(desc, 'd', sizeof(desc) - 1);
+	desc[sizeof(desc) - 1] = 0;
+	homa_mout.length = 0;
+	homa_metric_append(name, 12345, "%s", desc);
+	EXPECT_EQ(178, homa_mout.length);
+	EXPECT_EQ(178, strlen(homa_mout.output));
+}
 
 TEST_F(homa_metrics, homa_metrics_open)
 {

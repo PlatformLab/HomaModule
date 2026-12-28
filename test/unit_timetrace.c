@@ -302,3 +302,44 @@ TEST_F(timetrace, tt_proc_release__unfreeze)
 	EXPECT_EQ(NULL, tt_buffers[1]->events[3].format);
 	EXPECT_EQ(1, atomic_read(&tt_buffers[1]->next_index));
 }
+
+TEST_F(timetrace, tt_print_file__not_initialized)
+{
+	tt_destroy();
+	tt_print_file("/tmp/tt");
+	EXPECT_EQ(0, mock_kernel_write_bytes);
+
+	/* Make sure the call above didn't leave tt_print_file locked. */
+	tt_init("tt");
+	tt_record_buf(tt_buffers[0], 1000, "Event", 0, 0, 0, 0);
+	mock_printk_output[0] = 0;
+	tt_print_file("/tmp/tt");
+	EXPECT_STREQ("", mock_printk_output);
+	EXPECT_NE(0, mock_kernel_write_bytes);
+}
+TEST_F(timetrace, tt_print_file__event_overflows_buffer)
+{
+	static char format[12000];
+
+	memset(format, 'x', sizeof(format) - 1);
+	format[sizeof(format) - 1] = 0;
+	tt_record_buf(tt_buffers[0], 1000, format, 0, 0, 0, 0);
+	tt_print_file("/tmp/tt");
+
+	/* Output is truncated to fill exactly one 10000-byte buffer. */
+	EXPECT_EQ(10000, mock_kernel_write_bytes);
+}
+
+TEST_F(timetrace, tt_printk__not_initialized)
+{
+	tt_destroy();
+	mock_printk_output[0] = 0;
+	tt_printk();
+	EXPECT_STREQ("", mock_printk_output);
+
+	/* Make sure the call above didn't leave tt_printk locked. */
+	tt_init("tt");
+	tt_printk();
+	EXPECT_SUBSTR("Dumping timetrace", mock_printk_output);
+	EXPECT_NOSUBSTR("concurrent call", mock_printk_output);
+}
